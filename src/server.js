@@ -146,8 +146,13 @@ async function downloadHandler(req, res) {
         '-o', template, '--max-filesize', `${MAX_MB}M`];
       if (cookies) args.push('--cookies', cookies);
       if (platform === 'youtube') args.push('--js-runtimes','node','--extractor-args','youtube:player_client=default');
-      if (type === 'audio') args.push('-x','--audio-format','mp3','--audio-quality','192K');
-      else args.push('-f', `bv*[height<=${quality}]+ba/b[height<=${quality}]/b`, '--merge-output-format','mp4');
+      if (type === 'audio') {
+        args.push('-x','--audio-format','mp3','--audio-quality','192K');
+      } else {
+        // Prefer the best available video+audio pair; fall back to a combined format.
+        // Do not constrain height here: some videos expose no format under a fixed cap.
+        args.push('-f', 'bv*+ba/b', '--merge-output-format', 'mp4');
+      }
       args.push(url);
       await runYtDlp(args, TIMEOUT_MS);
       const candidates = fs.readdirSync(TEMP).filter(n => n.startsWith(id + '.'));
