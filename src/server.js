@@ -19,7 +19,27 @@ const MAX_MB = Math.max(5, Number(process.env.MAX_DOWNLOAD_MB || 180));
 const TIMEOUT_MS = Math.max(30, Number(process.env.DOWNLOAD_TIMEOUT_SEC || 240)) * 1000;
 const COBALT_TIMEOUT_MS = Math.max(30, Number(process.env.COBALT_TIMEOUT_SEC || 180)) * 1000;
 const MAX_CONCURRENT = Math.max(1, Number(process.env.MAX_CONCURRENT_DOWNLOADS || 2));
-const COBALT_URL = String(process.env.COBALT_URL || '').replace(/\/+$/, '');
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
+
+// Cobalt instances, tried in order: yours (COBALT_URL, comma separated allowed) and then the public
+// backup ones (COBALT_FALLBACK_URLS; set it to "off" to disable). COBALT_API_KEY is only sent to yours.
+function urlList(value) {
+  return String(value || '')
+    .split(',')
+    .map(v => v.trim().replace(/^["']|["']$/g, '').replace(/\/+$/, ''))
+    .filter(v => /^https:\/\//i.test(v));
+}
+
+function cobaltInstances() {
+  const mine = urlList(process.env.COBALT_URL);
+  const backup = urlList(process.env.COBALT_FALLBACK_URLS ?? 'https://cobaltapi.cjs.nz')
+    .filter(u => !mine.includes(u));
+
+  return [
+    ...mine.map(base => ({ base, key: process.env.COBALT_API_KEY || '' })),
+    ...backup.map(base => ({ base, key: '' }))
+  ];
+}
 
 fs.mkdirSync(TEMP, { recursive: true });
 let active = 0;
@@ -90,18 +110,82 @@ function isYouTubeShort(url) {
 }
 
 function cookieFile(platform) {
-  const b64 = platform === 'instagram' ? process.env.IG_COOKIES_B64 :
-    platform === 'youtube' ? process.env.YT_COOKIES_B64 : '';
+  const name = platform === 'instagram' ? 'IG_COOKIES_B64' :
+    platform === 'youtube' ? 'YT_COOKIES_B64' : '';
 
-  if (!b64) return null;
+  if (!name) return null;
+
+  let raw = process.env[name] || '';
+  for (let i = 1; i <= 30 && process.env[`${name}_${i}`]; i++) {
+    raw += process.env[`${name}_${i}`];
+  }
+  raw = raw.trim().replace(/^["']|["']$/g, '');
+  if (!raw) return null;
+
+  let content;
+  try {
+    if (raw.startsWith('# ') || raw.includes('\t')) {
+      content = Buffer.from(raw.replace(/\\n/g, '\n'), 'utf8');
+    } else {
+      content = Buffer.from(raw.replace(/\s+/g, ''), 'base64');
+      if (content[0] === 0x1f && content[1] === 0x8b) {
+        content = require('zlib').gunzipSync(content);
+      }
+    }
+    new TextDecoder('utf-8', { fatal: true }).decode(content);
+  } catch {
+    console.warn(`[cookies] ${name} is not a readable cookies.txt; ignored`);
+    return null;
+  }
 
   const dest = path.join(
     TEMP,
     `${platform}-${process.pid}-${crypto.randomUUID()}.cookies.txt`
   );
 
-  fs.writeFileSync(dest, Buffer.from(b64, 'base64'), { mode: 0o600 });
+  fs.writeFileSync(dest, content, { mode: 0o600 });
   return dest;
+}
+
+function proxyArgs(platform) {
+  const prefix = platform === 'youtube' ? 'YT' : platform === 'instagram' ? 'IG' : '';
+  const proxy = String(
+    (prefix && process.env[`${prefix}_PROXY`]) || process.env.YTDLP_PROXY || ''
+  ).trim();
+
+  return proxy && !/^(off|false|0|none)$/i.test(proxy) ? ['--proxy', proxy] : [];
+}
+
+// Different ways of calling yt-dlp, best first. Expired or rejected cookies often break a request
+// that works without them, so there is always an attempt without cookies.
+function ytDlpAttempts(platform, cookies) {
+  const ck = cookies ? ['--cookies', cookies] : [];
+
+  if (platform === 'youtube') {
+    return [
+      { name: cookies ? 'cookies' : 'default', args: ck },
+      ...(cookies ? [{
+        name: 'cookies web_safari/mweb',
+        args: [...ck, '--extractor-args', 'youtube:player_client=web_safari,mweb']
+      }] : []),
+      { name: 'tv/android_vr', args: ['--extractor-args', 'youtube:player_client=tv,android_vr'] }
+    ];
+  }
+
+  return [
+    { name: cookies ? 'cookies' : 'default', args: ck },
+    ...(cookies ? [{ name: 'no cookies', args: [] }] : [])
+  ];
+}
+
+function commonArgs(platform) {
+  return [
+    '--no-warnings',
+    '--no-playlist',
+    '--socket-timeout', '20',
+    ...(platform === 'youtube' ? ['--js-runtimes', 'node'] : []),
+    ...proxyArgs(platform)
+  ];
 }
 
 function runCommand(command, args, timeoutMs, maxOutput = 2_000_000) {
@@ -179,36 +263,16 @@ function classifyMediaUrl(raw) {
   return 'photo';
 }
 
-async function extractInstagram(url, cookies) {
-  const args = ['--no-input', '--quiet', '--print', '{extension}\t{url}'];
-  if (cookies) args.push('--cookies', cookies);
-  args.push(url);
+const VIDEO_EXTS = ['mp4', 'm4v', 'mov', 'webm', 'mkv'];
+const PHOTO_EXTS = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif', 'heic'];
 
-  const { stdout } = await runGalleryDl(args, Math.min(TIMEOUT_MS, 120000));
-  const rows = stdout.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-
-  if (!rows.length) {
-    throw new Error('Instagram returned no downloadable media');
-  }
-
+function instagramResult(url, items, extractor) {
   const photos = [];
   const videos = [];
 
-  for (const row of rows) {
-    const tab = row.indexOf('\t');
-    const ext = (tab >= 0 ? row.slice(0, tab) : '')
-      .toLowerCase()
-      .replace(/^\./, '');
-    const mediaUrl = (tab >= 0 ? row.slice(tab + 1) : row).trim();
-
-    if (!/^https?:\/\//i.test(mediaUrl)) continue;
-
-    const kind = ['mp4', 'm4v', 'mov', 'webm', 'mkv'].includes(ext) ? 'video' :
-      ['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif', 'heic'].includes(ext) ? 'photo' :
-      classifyMediaUrl(mediaUrl);
-
-    const list = kind === 'video' ? videos : photos;
-    list.push({ index: list.length + 1, url: mediaUrl, ext: ext || null });
+  for (const item of items) {
+    const list = item.kind === 'video' ? videos : photos;
+    list.push({ index: list.length + 1, url: item.url, ext: item.ext || null });
   }
 
   if (!photos.length && !videos.length) {
@@ -216,7 +280,7 @@ async function extractInstagram(url, cookies) {
   }
 
   const parsed = new URL(url);
-  const shortcodeMatch = parsed.pathname.match(/\/(?:p|reel|tv)\/([^/]+)/i);
+  const shortcodeMatch = parsed.pathname.match(/\/(?:p|reel|reels|tv)\/([^/]+)/i);
 
   return {
     id: shortcodeMatch ? shortcodeMatch[1] : null,
@@ -227,13 +291,133 @@ async function extractInstagram(url, cookies) {
     thumbnail: photos[0]?.url || null,
     ext: null,
     platform: 'instagram',
-    extractor: 'gallery-dl',
+    extractor,
     media_type: photos.length && videos.length ? 'mixed' : videos.length ? 'video' : 'photo',
     photo_count: photos.length,
     video_count: videos.length,
     photos,
     videos
   };
+}
+
+// `gallery-dl -j` prints [[type, url, metadata], …]; type 3 is a downloadable file.
+// (`--print "{url}"` does not work: that field does not exist and prints "None".)
+async function galleryDlItems(url, cookies) {
+  const args = ['--no-input', '-j', ...proxyArgs('instagram')];
+  if (cookies) args.push('--cookies', cookies);
+  args.push(url);
+
+  const { stdout } = await runGalleryDl(args, Math.min(TIMEOUT_MS, 60000));
+  let messages;
+
+  try {
+    messages = JSON.parse(stdout);
+  } catch {
+    throw new Error('gallery-dl returned invalid data');
+  }
+
+  const items = [];
+  let failure = '';
+
+  for (const message of Array.isArray(messages) ? messages : []) {
+    if (message[0] === -1) {
+      failure = String(message[1]?.message || message[1]?.error || '');
+      continue;
+    }
+
+    if (message[0] !== 3) continue;
+
+    const mediaUrl = String(message[1] || '').replace(/^ytdl:/, '');
+    if (!/^https:\/\//i.test(mediaUrl)) continue;
+
+    const ext = String(message[2]?.extension || '').toLowerCase();
+    const kind = VIDEO_EXTS.includes(ext) ? 'video' :
+      PHOTO_EXTS.includes(ext) ? 'photo' : classifyMediaUrl(mediaUrl);
+
+    items.push({ url: mediaUrl, ext, kind });
+  }
+
+  if (!items.length) {
+    throw new Error(failure.slice(0, 300) || 'Instagram returned no downloadable media');
+  }
+
+  return items;
+}
+
+// Public pages that sometimes expose the video without a login.
+async function instagramEmbedItems(url) {
+  const match = new URL(url).pathname.match(/\/(?:p|reel|reels|tv)\/([A-Za-z0-9_-]+)/i);
+  if (!match) throw new Error('Not an Instagram post link');
+
+  const id = match[1];
+  // Embed pages escape the URL once or twice ("https:\\\/\\\/…").
+  const decode = value => {
+    let out = value;
+    for (let i = 0; i < 3 && out.includes('\\'); i++) {
+      try {
+        out = JSON.parse(`"${out}"`);
+      } catch {
+        out = out.replace(/\\u0026/gi, '&').replace(/\\\//g, '/');
+      }
+    }
+    return out;
+  };
+
+  const patterns = [
+    /"video_url":"([^"]+)"/g,
+    /video_url\\":\\"(.*?)\\"/g,
+    /<meta property="og:video(?::secure_url)?" content="([^"]+)"/g,
+    /<video[^>]+src="([^"]+)"/g
+  ];
+
+  for (const page of [
+    `https://www.instagram.com/p/${id}/embed/captioned/`,
+    `https://www.instagram.com/reel/${id}/embed/`,
+    `https://www.instagram.com/reel/${id}/`
+  ]) {
+    try {
+      const response = await fetch(page, {
+        headers: { 'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9' },
+        signal: AbortSignal.timeout(20000)
+      });
+      if (!response.ok) continue;
+
+      const html = await response.text();
+      const found = [];
+
+      for (const pattern of patterns) {
+        for (const m of html.matchAll(pattern)) found.push(decode(m[1].replace(/&amp;/g, '&')));
+      }
+
+      const items = [...new Set(found)]
+        .filter(u => /^https:\/\/[^/]*(cdninstagram\.com|fbcdn\.net)\//i.test(u))
+        .map(u => ({ url: u, ext: 'mp4', kind: 'video' }));
+
+      if (items.length) return items;
+    } catch {}
+  }
+
+  throw new Error('No video in the public Instagram page');
+}
+
+async function extractInstagram(url, cookies) {
+  const errors = [];
+  const attempts = [
+    ...(cookies ? [['gallery-dl', () => galleryDlItems(url, cookies)]] : []),
+    ['gallery-dl', () => galleryDlItems(url, null)],
+    ['cobalt', () => cobaltItems(url)],
+    ['instagram-embed', () => instagramEmbedItems(url)]
+  ];
+
+  for (const [name, run] of attempts) {
+    try {
+      return instagramResult(url, await run(), name);
+    } catch (error) {
+      errors.push(`${name}: ${error.message}`);
+    }
+  }
+
+  throw new Error(`Instagram extraction failed. ${errors.join(' | ')}`.slice(0, 900));
 }
 
 function removeJobFiles(id) {
@@ -244,130 +428,333 @@ function removeJobFiles(id) {
   }
 }
 
+// Cobalt only accepts these exact values; anything else is rejected with "invalid_body".
+const COBALT_QUALITIES = ['144', '240', '360', '480', '720', '1080', '1440', '2160', '4320'];
+
+function cobaltQuality(value) {
+  const wanted = Number(value) || 1080;
+  const fit = COBALT_QUALITIES.filter(q => Number(q) <= wanted).pop();
+  // Values such as "192" come from audio requests and say nothing about video.
+  return wanted < 240 || !fit ? '1080' : fit;
+}
+
+async function cobaltRequest({ base, key }, payload, signal) {
+  const headers = {
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+    'User-Agent': UA
+  };
+
+  if (key) headers.Authorization = `Api-Key ${key}`;
+
+  const response = await fetch(`${base}/`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(45000)])
+  });
+
+  const data = await response.json().catch(() => null);
+
+  if (!data || data.status === 'error' || !response.ok) {
+    throw new Error(data?.error?.code || `Cobalt API returned HTTP ${response.status}`);
+  }
+
+  return data;
+}
+
+async function cobaltItems(url) {
+  const instances = cobaltInstances();
+  if (!instances.length) throw new Error('Cobalt is not configured');
+
+  const errors = [];
+
+  for (const instance of instances) {
+    try {
+      const data = await cobaltRequest(instance, { url }, AbortSignal.timeout(45000));
+
+      const items = data.status === 'picker'
+        ? (data.picker || []).filter(p => p?.url).map(p => ({
+          url: p.url,
+          kind: p.type === 'video' || p.type === 'gif' ? 'video' : 'photo'
+        }))
+        : data.url
+          ? [{
+            url: data.url,
+            kind: /\.(jpe?g|png|webp|heic)$/i.test(data.filename || '') ? 'photo' : 'video'
+          }]
+          : [];
+
+      if (items.length) return items;
+      throw new Error(`Unsupported Cobalt response: ${data.status}`);
+    } catch (error) {
+      errors.push(`${new URL(instance.base).host}: ${error.message}`);
+    }
+  }
+
+  throw new Error(errors.join(' | '));
+}
+
+async function saveMedia(mediaUrl, output, signal, headers = {}) {
+  const parsed = new URL(mediaUrl);
+  if (parsed.protocol !== 'https:') {
+    throw new Error('Media URL is not HTTPS');
+  }
+
+  const response = await fetch(parsed, {
+    redirect: 'follow',
+    headers: { 'User-Agent': UA, ...headers },
+    signal
+  });
+
+  if (!response.ok || !response.body) {
+    throw new Error(`Media download returned HTTP ${response.status}`);
+  }
+
+  const type = String(response.headers.get('content-type') || '').toLowerCase();
+  if (type.includes('text/html') || type.includes('application/json')) {
+    throw new Error('Media URL returned a page instead of a file');
+  }
+
+  const maxBytes = MAX_MB * 1048576;
+  const contentLength = Number(response.headers.get('content-length') || 0);
+
+  if (contentLength > maxBytes) {
+    throw new Error('File exceeds configured size limit');
+  }
+
+  let received = 0;
+  const limiter = new Transform({
+    transform(chunk, encoding, callback) {
+      received += chunk.length;
+
+      if (received > maxBytes) {
+        callback(new Error('File exceeds configured size limit'));
+        return;
+      }
+
+      callback(null, chunk);
+    }
+  });
+
+  try {
+    await pipeline(
+      Readable.fromWeb(response.body),
+      limiter,
+      fs.createWriteStream(output),
+      { signal }
+    );
+
+    if (received < 1000) throw new Error('Downloaded file is empty');
+  } catch (error) {
+    fs.rmSync(output, { force: true });
+    throw error;
+  }
+}
+
 async function downloadWithCobalt(url, type, quality, id) {
-  if (!COBALT_URL) {
+  const instances = cobaltInstances();
+  if (!instances.length) {
     throw new Error('Cobalt fallback is not configured');
   }
 
-  const apiUrl = new URL(COBALT_URL);
-  if (apiUrl.protocol !== 'https:') {
-    throw new Error('COBALT_URL must use HTTPS');
-  }
-
+  const errors = [];
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), COBALT_TIMEOUT_MS);
-  let output = null;
+
+  const payload = {
+    url,
+    downloadMode: type === 'audio' ? 'audio' : 'auto',
+    videoQuality: cobaltQuality(quality),
+    youtubeVideoCodec: 'h264',
+    audioFormat: 'mp3',
+    audioBitrate: '256'
+  };
 
   try {
-    const headers = {
-      Accept: 'application/json',
-      'Content-Type': 'application/json'
-    };
+    for (const instance of instances) {
+      const host = new URL(instance.base).host;
 
-    if (process.env.COBALT_API_KEY) {
-      headers.Authorization = `Api-Key ${process.env.COBALT_API_KEY}`;
-    }
+      try {
+        const data = await cobaltRequest(instance, payload, controller.signal);
+        let link = data.url;
+        let name = data.filename;
 
-    const payload = {
-      url,
-      downloadMode: type === 'audio' ? 'audio' : 'auto',
-      videoQuality: quality,
-      audioFormat: 'mp3',
-      audioBitrate: '192'
-    };
-
-    const apiResponse = await fetch(COBALT_URL, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(payload),
-      signal: controller.signal
-    });
-
-    if (!apiResponse.ok) {
-      throw new Error(`Cobalt API returned HTTP ${apiResponse.status}`);
-    }
-
-    const data = await apiResponse.json();
-
-    if (!['tunnel', 'redirect'].includes(data.status) || !data.url) {
-      throw new Error(data.error?.code || `Unsupported Cobalt response: ${data.status}`);
-    }
-
-    const mediaUrl = new URL(data.url);
-    if (mediaUrl.protocol !== 'https:') {
-      throw new Error('Cobalt returned a non-HTTPS media URL');
-    }
-
-    const mediaResponse = await fetch(mediaUrl, {
-      redirect: 'follow',
-      signal: controller.signal
-    });
-
-    if (!mediaResponse.ok || !mediaResponse.body) {
-      throw new Error(`Cobalt media download returned HTTP ${mediaResponse.status}`);
-    }
-
-    const maxBytes = MAX_MB * 1048576;
-    const contentLength = Number(mediaResponse.headers.get('content-length') || 0);
-
-    if (contentLength > maxBytes) {
-      throw new Error('Cobalt file exceeds configured size limit');
-    }
-
-    const fallbackName = type === 'audio' ? 'audio.mp3' : 'video.mp4';
-    const filename = safeFilename(data.filename, fallbackName);
-    let ext = path.extname(filename).toLowerCase().replace(/^\./, '');
-
-    if (!/^[a-z0-9]{1,8}$/.test(ext)) {
-      ext = type === 'audio' ? 'mp3' : 'mp4';
-    }
-
-    output = path.join(TEMP, `${id}.${ext}`);
-    let received = 0;
-
-    const limiter = new Transform({
-      transform(chunk, encoding, callback) {
-        received += chunk.length;
-
-        if (received > maxBytes) {
-          callback(new Error('Cobalt file exceeds configured size limit'));
-          return;
+        if (data.status === 'picker') {
+          link = type === 'audio'
+            ? data.audio
+            : (data.picker || []).find(p => p.type === 'video' || p.type === 'gif')?.url;
+          name = type === 'audio' ? data.audioFilename : '';
         }
 
-        callback(null, chunk);
+        if (!link) {
+          throw new Error(`Unsupported Cobalt response: ${data.status}`);
+        }
+
+        const fallbackName = type === 'audio' ? 'audio.mp3' : 'video.mp4';
+        const filename = safeFilename(name, fallbackName);
+        let ext = path.extname(filename).toLowerCase().replace(/^\./, '');
+        const allowed = type === 'audio' ? ['mp3'] : VIDEO_EXTS;
+
+        if (!allowed.includes(ext)) {
+          if (type === 'video' && PHOTO_EXTS.includes(ext)) {
+            throw new Error('The post has no video');
+          }
+          ext = type === 'audio' ? 'mp3' : 'mp4';
+        }
+
+        const output = path.join(TEMP, `${id}.${ext}`);
+        await saveMedia(link, output, controller.signal);
+        return output;
+      } catch (error) {
+        const detail = controller.signal.aborted ? 'timed out' : error.message;
+        errors.push(`${host}: ${detail}`);
+        if (controller.signal.aborted) break;
       }
-    });
-
-    await pipeline(
-      Readable.fromWeb(mediaResponse.body),
-      limiter,
-      fs.createWriteStream(output, { flags: 'wx' }),
-      { signal: controller.signal }
-    );
-
-    if (!received || !fs.existsSync(output)) {
-      throw new Error('Cobalt returned an empty file');
     }
 
-    return { output, ext, filename };
-  } catch (error) {
-    if (output) fs.rmSync(output, { force: true });
-    const detail = error.name === 'AbortError'
-      ? 'Cobalt request timed out'
-      : error.message;
-    throw new Error(`Cobalt fallback failed: ${detail}`);
+    throw new Error(`Cobalt fallback failed: ${errors.join(' | ')}`);
   } finally {
     clearTimeout(timer);
   }
 }
 
+// Downloads the first video of a list of Instagram media; converts it to MP3 when audio was asked.
+async function downloadInstagramItems(items, type, id) {
+  const video = items.find(i => i.kind === 'video');
+  if (!video) throw new Error('The post has no video');
+
+  const source = path.join(TEMP, `${id}.source.mp4`);
+  await saveMedia(video.url, source, AbortSignal.timeout(TIMEOUT_MS), {
+    Referer: 'https://www.instagram.com/'
+  });
+
+  const output = path.join(TEMP, `${id}.${type === 'audio' ? 'mp3' : 'mp4'}`);
+
+  if (type === 'audio') {
+    await runCommand('ffmpeg', [
+      '-y', '-v', 'error', '-i', source,
+      '-vn', '-c:a', 'libmp3lame', '-b:a', '192k', output
+    ], TIMEOUT_MS);
+    fs.rmSync(source, { force: true });
+  } else {
+    fs.renameSync(source, output);
+  }
+
+  return output;
+}
+
+function findOutput(id, type) {
+  const files = fs.readdirSync(TEMP)
+    .filter(name => name.startsWith(`${id}.`))
+    .filter(name => !/\.(part|ytdl|temp|json)$/i.test(name) && !/\.f[\w-]+\.\w+$/i.test(name.slice(id.length)));
+
+  const wanted = `${id}.${type === 'audio' ? 'mp3' : 'mp4'}`;
+  const name = files.includes(wanted) ? wanted : type === 'audio' ? null : files[0];
+  return name ? path.join(TEMP, name) : null;
+}
+
+async function downloadWithYtDlp(url, platform, type, quality, id, cookies) {
+  const template = path.join(TEMP, `${id}.%(ext)s`);
+  const height = Number(quality) >= 144 && Number(quality) <= 4320 && Number(quality) !== 192
+    ? Number(quality) : 1080;
+
+  const base = [
+    ...commonArgs(platform),
+    '--no-part',
+    '--restrict-filenames',
+    '--retries', '2',
+    '--fragment-retries', '2',
+    '-o', template,
+    '--max-filesize', `${MAX_MB}M`
+  ];
+
+  if (type === 'audio') {
+    base.push(
+      '-f', 'bestaudio/best',
+      '-x',
+      '--audio-format', 'mp3',
+      '--audio-quality', '192K'
+    );
+  } else {
+    // Requested quality at most, preferring H.264/AAC so Discord and WhatsApp can play it.
+    base.push(
+      '-S', `res:${height},vcodec:h264,acodec:m4a`,
+      '-f', 'bv*+ba/b',
+      '--merge-output-format', 'mp4'
+    );
+  }
+
+  const started = Date.now();
+  const errors = [];
+
+  for (const attempt of ytDlpAttempts(platform, cookies)) {
+    const remaining = TIMEOUT_MS - (Date.now() - started);
+    if (remaining < 10000) break;
+
+    removeJobFiles(id);
+
+    try {
+      await runYtDlp([...base, ...attempt.args, url], remaining);
+      const output = findOutput(id, type);
+      if (!output) throw new Error('Extractor completed without an output file');
+      return output;
+    } catch (error) {
+      errors.push(`${attempt.name}: ${error.message.slice(0, 200)}`);
+    }
+  }
+
+  throw new Error(errors.join(' | ') || 'yt-dlp timed out');
+}
+
+// Every engine is a backup for the previous one.
+async function downloadMedia(url, platform, type, quality, id, cookies) {
+  const engines = [
+    ['yt-dlp', () => downloadWithYtDlp(url, platform, type, quality, id, cookies)]
+  ];
+
+  if (platform === 'instagram') {
+    if (cookies) {
+      engines.push(['gallery-dl', async () =>
+        downloadInstagramItems(await galleryDlItems(url, cookies), type, id)]);
+    }
+    engines.push(
+      ['gallery-dl-public', async () =>
+        downloadInstagramItems(await galleryDlItems(url, null), type, id)],
+      ['cobalt', () => downloadWithCobalt(url, type, quality, id)],
+      ['instagram-embed', async () =>
+        downloadInstagramItems(await instagramEmbedItems(url), type, id)]
+    );
+  } else {
+    engines.push(['cobalt', () => downloadWithCobalt(url, type, quality, id)]);
+  }
+
+  const errors = [];
+
+  for (const [name, run] of engines) {
+    removeJobFiles(id);
+
+    try {
+      const output = await run();
+      console.log(`[download] ${platform} ${type} OK via ${name}`);
+      return { output, engine: name };
+    } catch (error) {
+      console.warn(`[fallback] ${name} failed for ${platform}: ${error.message.slice(0, 400)}`);
+      errors.push(`${name}: ${error.message.slice(0, 220)}`);
+    }
+  }
+
+  throw new Error(`All download methods failed. ${errors.join(' || ')}`);
+}
+
 app.get('/api/v1/health', (_req, res) => res.json({
   ok: true,
   service: 'flux-media-api',
-  version: '1.3.0',
+  version: '1.4.0',
   ytDlp: 'managed by container',
   galleryDl: 'managed by container',
-  cobaltFallback: Boolean(COBALT_URL),
+  cobaltFallback: cobaltInstances().length > 0,
+  cobaltInstances: cobaltInstances().length,
   activeDownloads: active,
   maxConcurrent: MAX_CONCURRENT,
   configuredKeys: keys.map(k => k.name),
@@ -381,9 +768,9 @@ app.get('/api/v1/capabilities', auth, (_req, res) => res.json({
   instagram: ['photos-album-metadata', 'separate-videos'],
   formats: ['mp4', 'mp3', 'jpg', 'jpeg', 'png', 'webp'],
   fallback: {
-    enabled: Boolean(COBALT_URL),
+    enabled: cobaltInstances().length > 0,
     engine: 'Cobalt',
-    appliesTo: 'Non-Instagram downloads when the primary extractor fails'
+    appliesTo: 'Every platform when the previous engine fails (Instagram also uses gallery-dl and the public embed page)'
   },
   note: 'Availability depends on platform access, extractor support, valid sessions and content permissions.'
 }));
@@ -402,19 +789,47 @@ async function extractHandler(req, res) {
         return res.json(await extractInstagram(url, cookies));
       }
 
-      const args = [
-        '--dump-single-json',
-        '--skip-download',
-        ...commonArgs(url, platform, cookies)
-      ];
-
-      const { stdout } = await runYtDlp(args, Math.min(TIMEOUT_MS, 120000));
       let info;
+      const errors = [];
 
-      try {
-        info = JSON.parse(stdout.trim().split('\n').pop());
-      } catch {
-        throw new Error('Extractor returned invalid metadata');
+      for (const attempt of ytDlpAttempts(platform, cookies)) {
+        try {
+          const { stdout } = await runYtDlp([
+            '--dump-single-json',
+            '--skip-download',
+            ...commonArgs(platform),
+            ...attempt.args,
+            url
+          ], Math.min(TIMEOUT_MS, 60000));
+
+          info = JSON.parse(stdout.trim().split('\n').pop());
+          break;
+        } catch (error) {
+          errors.push(`${attempt.name}: ${error.message.slice(0, 200)}`);
+        }
+      }
+
+      // YouTube blocks server IPs often: oEmbed still gives title, author and thumbnail.
+      if (!info && platform === 'youtube') {
+        try {
+          const response = await fetch(
+            `https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(url)}`,
+            { signal: AbortSignal.timeout(10000) }
+          );
+          if (response.ok) {
+            const data = await response.json();
+            info = {
+              title: data.title,
+              uploader: data.author_name,
+              thumbnail: data.thumbnail_url,
+              extractor: 'oembed'
+            };
+          }
+        } catch {}
+      }
+
+      if (!info) {
+        throw new Error(`Extraction failed. ${errors.join(' | ')}`);
       }
 
       const short = platform === 'youtube' && isYouTubeShort(url);
@@ -467,74 +882,8 @@ async function downloadHandler(req, res) {
     await withSlot(async () => {
       cookies = cookieFile(platform);
 
-      const template = path.join(TEMP, `${id}.%(ext)s`);
-      const args = [
-        '--no-warnings',
-        '--no-playlist',
-        '--no-part',
-        '--restrict-filenames',
-        '--socket-timeout',
-        '20',
-        '--retries',
-        '2',
-        '--fragment-retries',
-        '2',
-        '-o',
-        template,
-        '--max-filesize',
-        `${MAX_MB}M`
-      ];
-
-      if (cookies) args.push('--cookies', cookies);
-      if (platform === 'youtube') args.push('--js-runtimes', 'node');
-
-      if (type === 'audio') {
-        args.push(
-          '-f', 'bestaudio/best',
-          '-x',
-          '--audio-format', 'mp3',
-          '--audio-quality', '192K'
-        );
-      } else {
-        // Keep quality for API compatibility; select the best available stream.
-        args.push('-f', 'bv*+ba/b', '--merge-output-format', 'mp4');
-      }
-
-      args.push(url);
-
-      let usedCobalt = false;
-
-      try {
-        await runYtDlp(args, TIMEOUT_MS);
-
-        const candidates = fs.readdirSync(TEMP)
-          .filter(name => name.startsWith(`${id}.`));
-
-        if (!candidates.length) {
-          throw new Error('Extractor completed without an output file');
-        }
-
-        output = path.join(TEMP, candidates[0]);
-      } catch (primaryError) {
-        // Instagram remains on its existing gallery-dl path; no Cobalt fallback.
-        if (platform === 'instagram') throw primaryError;
-
-        removeJobFiles(id);
-
-        console.warn(
-          `[fallback] primary extractor failed for ${platform}: ${primaryError.message}`
-        );
-
-        try {
-          const fallback = await downloadWithCobalt(url, type, quality, id);
-          output = fallback.output;
-          usedCobalt = true;
-        } catch (fallbackError) {
-          throw new Error(
-            `Primary extractor failed: ${primaryError.message}. ${fallbackError.message}`
-          );
-        }
-      }
+      const result = await downloadMedia(url, platform, type, quality, id, cookies);
+      output = result.output;
 
       const stat = fs.statSync(output);
       if (!stat.size || stat.size > MAX_MB * 1048576) {
@@ -559,7 +908,7 @@ async function downloadHandler(req, res) {
       );
       res.setHeader('X-Flux-Platform', platform);
       res.setHeader('X-Flux-Format', ext);
-      res.setHeader('X-Flux-Extractor', usedCobalt ? 'cobalt' : 'yt-dlp');
+      res.setHeader('X-Flux-Extractor', result.engine);
       res.setHeader(
         'X-Flux-Media-Type',
         platform === 'youtube' && isYouTubeShort(url) ? 'short' : type
@@ -598,5 +947,5 @@ app.use((err, _req, res, _next) => {
 
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`[boot] Flux Media API listening on ${PORT}`);
-  console.log(`[boot] Cobalt fallback: ${COBALT_URL ? 'enabled' : 'disabled'}`);
+  console.log(`[boot] Cobalt fallback: ${cobaltInstances().map(i => new URL(i.base).host).join(', ') || 'disabled'}`);
 });
