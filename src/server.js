@@ -266,7 +266,34 @@ function classifyMediaUrl(raw) {
 const VIDEO_EXTS = ['mp4', 'm4v', 'mov', 'webm', 'mkv'];
 const PHOTO_EXTS = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif', 'heic'];
 
-function instagramResult(url, items, extractor) {
+// Post data that gallery-dl returns with each file (author, likes, caption…). Missing values stay out.
+function instagramMeta(entries) {
+  const meta = {};
+  const first = (...values) => values.find(v => v !== undefined && v !== null && v !== '');
+  const count = v => (Number.isFinite(Number(v)) && v !== null && v !== '' && Number(v) >= 0 ? Number(v) : undefined);
+
+  for (const data of entries) {
+    if (!data || typeof data !== 'object') continue;
+    const date = first(data.post_date, data.date);
+    const time = date ? Date.parse(String(date).replace(' ', 'T') + (/Z|[+-]\d\d:?\d\d$/.test(String(date)) ? '' : 'Z')) : NaN;
+    const found = {
+      uploader: first(data.username),
+      uploader_full_name: first(data.fullname),
+      description: first(data.description),
+      like_count: count(data.likes),
+      comment_count: count(first(data.comment_count, data.comments_count)),
+      view_count: count(first(data.view_count, data.play_count, data.video_view_count)),
+      timestamp: Number.isFinite(time) ? Math.floor(time / 1000) : undefined
+    };
+    for (const [key, value] of Object.entries(found)) {
+      if (meta[key] === undefined && value !== undefined) meta[key] = value;
+    }
+  }
+
+  return meta;
+}
+
+function instagramResult(url, items, extractor, meta = {}) {
   const photos = [];
   const videos = [];
 
@@ -292,6 +319,7 @@ function instagramResult(url, items, extractor) {
     ext: null,
     platform: 'instagram',
     extractor,
+    ...meta,
     media_type: photos.length && videos.length ? 'mixed' : videos.length ? 'video' : 'photo',
     photo_count: photos.length,
     video_count: videos.length,
@@ -317,9 +345,13 @@ async function galleryDlItems(url, cookies) {
   }
 
   const items = [];
+  const data = [];
   let failure = '';
 
   for (const message of Array.isArray(messages) ? messages : []) {
+    if (message[0] === 2) data.push(message[1]);
+    if (message[0] === 3) data.push(message[2]);
+
     if (message[0] === -1) {
       failure = String(message[1]?.message || message[1]?.error || '');
       continue;
@@ -341,6 +373,7 @@ async function galleryDlItems(url, cookies) {
     throw new Error(failure.slice(0, 300) || 'Instagram returned no downloadable media');
   }
 
+  items.meta = instagramMeta(data);
   return items;
 }
 
@@ -411,7 +444,8 @@ async function extractInstagram(url, cookies) {
 
   for (const [name, run] of attempts) {
     try {
-      return instagramResult(url, await run(), name);
+      const items = await run();
+      return instagramResult(url, items, name, items.meta);
     } catch (error) {
       errors.push(`${name}: ${error.message}`);
     }
