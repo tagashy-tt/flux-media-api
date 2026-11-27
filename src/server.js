@@ -316,7 +316,7 @@ function instagramResult(url, items, extractor, meta = {}) {
     uploader: null,
     duration: null,
     webpage_url: url,
-    thumbnail: photos[0]?.url || null,
+    thumbnail: photos[0]?.url || items.find(i => i.thumbnail)?.thumbnail || null,
     ext: null,
     platform: 'instagram',
     extractor,
@@ -452,7 +452,8 @@ function ytDlpMediaList(info) {
     if (video) {
       items.push({
         url: video.url, ext: video.ext || 'mp4', kind: 'video',
-        width: video.width, height: video.height, duration: node.duration
+        width: video.width, height: video.height, duration: node.duration,
+        thumbnail: node.thumbnail || node.thumbnails?.at(-1)?.url
       });
     } else if (formats.length) {
       throw new Error('Video without a complete file');
