@@ -56,6 +56,8 @@ The supplied Flux v4.3 ZIP does not yet contain a client for this API. Add a sma
 
 ## Notes and limitations
 
+- Instagram: public posts are read **without a login** first (yt-dlp with curl-cffi, then gallery-dl). The `IG_COOKIES_B64` session is only used when those fail, so it lasts longer. `IG_PROBE_URL` (optional, comma separated public links) logs at boot which methods work.
+
 - This service does not guarantee that every URL will work. Platform changes, access controls, rate limits, age/region restrictions, invalid cookies, and datacenter IP reputation can prevent extraction.
 - Use it only for content you own or are authorized to download, and in accordance with platform terms and applicable law.
 - Cookie authentication is optional and must use valid sessions. Cookies are never bundled in this repository.

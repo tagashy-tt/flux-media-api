@@ -5,7 +5,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # yt-dlp[default] installs the matching yt-dlp-ejs package for YouTube JS challenges.
-RUN python3 -m pip install --break-system-packages --no-cache-dir -U "yt-dlp[default]" gallery-dl
+# curl-cffi lets yt-dlp read public Instagram posts without a login.
+RUN python3 -m pip install --break-system-packages --no-cache-dir -U "yt-dlp[default,curl-cffi]" gallery-dl
 
 WORKDIR /app
 COPY package*.json ./

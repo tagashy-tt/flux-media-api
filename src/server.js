@@ -433,21 +433,95 @@ async function instagramEmbedItems(url) {
   throw new Error('No video in the public Instagram page');
 }
 
-async function extractInstagram(url, cookies) {
-  const errors = [];
-  const attempts = [
-    ...(cookies ? [['gallery-dl', () => galleryDlItems(url, cookies)]] : []),
+// yt-dlp reads public posts without any login (it needs curl-cffi to look like a browser).
+// Photos come without "formats": their image is the largest thumbnail.
+function ytDlpMediaList(info) {
+  const nodes = Array.isArray(info?.entries) && info.entries.length ? info.entries : [info];
+  const area = f => (f.height || 0) * (f.width || 1);
+  const items = [];
+
+  for (const node of nodes) {
+    if (!node) continue;
+    const formats = (node.formats || []).filter(f => /^https:\/\//i.test(f.url || '') && f.vcodec !== 'none');
+    // Complete files first (DASH formats have no sound on their own).
+    const whole = formats.filter(f => !/^dash/i.test(String(f.format_id)) && f.acodec !== 'none');
+    const video = (whole.length ? whole : formats.filter(f => !/^dash/i.test(String(f.format_id))))
+      .sort((a, b) => area(b) - area(a))[0];
+
+    if (video) {
+      items.push({ url: video.url, ext: video.ext || 'mp4', kind: 'video' });
+    } else if (formats.length) {
+      throw new Error('Video without a complete file');
+    } else {
+      const image = (node.thumbnails || []).filter(t => /^https:\/\//i.test(t.url || ''))
+        .sort((a, b) => area(b) - area(a))[0];
+      const url = image?.url || node.thumbnail;
+      if (url) items.push({ url, ext: 'jpg', kind: 'photo' });
+    }
+  }
+
+  return items;
+}
+
+// yt-dlp calls the account "channel" and the display name "uploader".
+function ytDlpMeta(info) {
+  const node = info?.channel ? info : info?.entries?.[0] || info || {};
+  const meta = {
+    uploader: node.channel,
+    uploader_full_name: node.uploader,
+    description: node.description,
+    like_count: node.like_count,
+    comment_count: node.comment_count,
+    view_count: node.view_count,
+    timestamp: node.timestamp
+  };
+
+  return Object.fromEntries(
+    Object.entries(meta).filter(([, v]) => v !== undefined && v !== null && v !== '')
+  );
+}
+
+async function ytDlpInstagramItems(url, cookies) {
+  const args = [
+    '-J', '--no-warnings', '--ignore-no-formats-error', '--socket-timeout', '15',
+    ...proxyArgs('instagram'),
+    ...(cookies ? ['--cookies', cookies] : []),
+    url
+  ];
+  const { stdout } = await runCommand('yt-dlp', args, Math.min(TIMEOUT_MS, 35000), 8_000_000);
+  const info = JSON.parse(stdout.trim().split('\n').pop());
+  const items = ytDlpMediaList(info);
+
+  if (!items.length) throw new Error('No media in the yt-dlp response');
+
+  items.meta = ytDlpMeta(info);
+  return items;
+}
+
+// Methods without a login go first: using the account from a server is what gets its session closed.
+function instagramMethods(url, cookies) {
+  return [
+    ['yt-dlp', () => ytDlpInstagramItems(url, null)],
     ['gallery-dl', () => galleryDlItems(url, null)],
+    ...(cookies ? [
+      ['gallery-dl-session', () => galleryDlItems(url, cookies)],
+      ['yt-dlp-session', () => ytDlpInstagramItems(url, cookies)]
+    ] : []),
     ['cobalt', () => cobaltItems(url)],
     ['instagram-embed', () => instagramEmbedItems(url)]
   ];
+}
 
-  for (const [name, run] of attempts) {
+async function extractInstagram(url, cookies) {
+  const errors = [];
+
+  for (const [name, run] of instagramMethods(url, cookies)) {
     try {
       const items = await run();
-      return instagramResult(url, items, name, items.meta);
+      console.log(`[extract] instagram OK via ${name}`);
+      return instagramResult(url, items, name.replace(/-session$/, ''), items.meta);
     } catch (error) {
-      errors.push(`${name}: ${error.message}`);
+      errors.push(`${name}: ${error.message.slice(0, 220)}`);
     }
   }
 
@@ -771,17 +845,20 @@ async function downloadMedia(url, platform, type, quality, id, cookies, maxMB) {
   ];
 
   if (platform === 'instagram') {
-    if (cookies) {
-      engines.push(['gallery-dl', async () =>
-        downloadInstagramItems(await galleryDlItems(url, cookies), type, id)]);
-    }
+    // Same rule as extraction: everything that works without the account goes first.
+    const session = engines.pop();
     engines.push(
+      ['yt-dlp-public', () => downloadWithYtDlp(url, platform, type, quality, id, null, maxMB)],
       ['gallery-dl-public', async () =>
         downloadInstagramItems(await galleryDlItems(url, null), type, id)],
-      ['cobalt', () => downloadWithCobalt(url, type, quality, id)],
-      ['instagram-embed', async () =>
-        downloadInstagramItems(await instagramEmbedItems(url), type, id)]
+      ['cobalt', () => downloadWithCobalt(url, type, quality, id)]
     );
+    if (cookies) {
+      engines.push(session, ['gallery-dl', async () =>
+        downloadInstagramItems(await galleryDlItems(url, cookies), type, id)]);
+    }
+    engines.push(['instagram-embed', async () =>
+      downloadInstagramItems(await instagramEmbedItems(url), type, id)]);
   } else {
     engines.push(['cobalt', () => downloadWithCobalt(url, type, quality, id)]);
   }
@@ -1006,7 +1083,35 @@ app.use((err, _req, res, _next) => {
   }
 });
 
+// IG_PROBE_URL=<public post links, comma separated> → at boot, logs which Instagram methods work from this server.
+async function probeInstagram() {
+  for (const url of String(process.env.IG_PROBE_URL || '').split(',').map(u => u.trim()).filter(Boolean)) {
+    await probeInstagramPost(url);
+  }
+}
+
+async function probeInstagramPost(url) {
+  const cookies = cookieFile('instagram');
+
+  try {
+    for (const [name, run] of instagramMethods(url, cookies)) {
+      const started = Date.now();
+      try {
+        const items = await run();
+        const videos = items.filter(i => i.kind === 'video').length;
+        const meta = Object.keys(items.meta || {}).join(',') || 'none';
+        console.log(`[probe] ig ${url.split('/').filter(Boolean).pop()} ${name}: OK photos=${items.length - videos} videos=${videos} data=${meta} ${Date.now() - started}ms`);
+      } catch (error) {
+        console.log(`[probe] ig ${url.split('/').filter(Boolean).pop()} ${name}: FAIL ${error.message.replace(/\s+/g, ' ').slice(0, 200)} ${Date.now() - started}ms`);
+      }
+    }
+  } finally {
+    if (cookies) fs.rmSync(cookies, { force: true });
+  }
+}
+
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`[boot] Flux Media API listening on ${PORT}`);
   console.log(`[boot] Cobalt fallback: ${cobaltInstances().map(i => new URL(i.base).host).join(', ') || 'disabled'}`);
+  probeInstagram().catch(e => console.log(`[probe] ig: ${e.message}`));
 });
