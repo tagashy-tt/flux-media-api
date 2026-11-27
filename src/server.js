@@ -299,7 +299,8 @@ function instagramResult(url, items, extractor, meta = {}) {
 
   for (const item of items) {
     const list = item.kind === 'video' ? videos : photos;
-    list.push({ index: list.length + 1, url: item.url, ext: item.ext || null });
+    const size = ['width', 'height', 'duration'].filter(k => item[k] > 0).map(k => [k, item[k]]);
+    list.push({ index: list.length + 1, url: item.url, ext: item.ext || null, ...Object.fromEntries(size) });
   }
 
   if (!photos.length && !videos.length) {
@@ -449,14 +450,17 @@ function ytDlpMediaList(info) {
       .sort((a, b) => area(b) - area(a))[0];
 
     if (video) {
-      items.push({ url: video.url, ext: video.ext || 'mp4', kind: 'video' });
+      items.push({
+        url: video.url, ext: video.ext || 'mp4', kind: 'video',
+        width: video.width, height: video.height, duration: node.duration
+      });
     } else if (formats.length) {
       throw new Error('Video without a complete file');
     } else {
       const image = (node.thumbnails || []).filter(t => /^https:\/\//i.test(t.url || ''))
         .sort((a, b) => area(b) - area(a))[0];
       const url = image?.url || node.thumbnail;
-      if (url) items.push({ url, ext: 'jpg', kind: 'photo' });
+      if (url) items.push({ url, ext: 'jpg', kind: 'photo', width: image?.width, height: image?.height });
     }
   }
 
