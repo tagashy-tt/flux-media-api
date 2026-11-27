@@ -688,7 +688,34 @@ function findOutput(id, type) {
   return name ? path.join(TEMP, name) : null;
 }
 
-async function downloadWithYtDlp(url, platform, type, quality, id, cookies) {
+// Video format rules. Without maxMB: same behaviour as before (best video up to the requested quality).
+// With maxMB (the WhatsApp bot sends it): pick a source that already fits, so nothing has to be re-encoded
+// to shrink it. Above 1080p (up to 1440p, never 4K) only when the file is small enough to convert quickly.
+function videoFormatArgs(height, maxMB) {
+  const sort = ['-S', `res:${height},fps:60,vcodec:h264,acodec:m4a`];
+  if (!maxMB) return [...sort, '-f', 'bv*+ba/b'];
+
+  const fits = mb => `[filesize<?${mb}M][filesize_approx<?${mb}M]`;
+  const cap = Math.floor(maxMB * 0.88); // leaves room for the audio track
+  const choices = [];
+
+  if (height > 1080) {
+    choices.push(`bv*[width>1080][height>1080][width<=?2560][height<=?2560]${fits(Math.floor(maxMB * 0.75))}+ba`);
+  }
+
+  choices.push(
+    `bv*[aspect_ratio<1][width<=1080]${fits(cap)}+ba`,
+    `bv*[aspect_ratio>=?1][height<=1080]${fits(cap)}+ba`,
+    `b${fits(cap)}`,
+    'bv*[aspect_ratio<1][width<=480]+ba',
+    'bv*[height<=480]+ba',
+    'wv*+ba/w'
+  );
+
+  return [...sort, '-f', choices.join('/')];
+}
+
+async function downloadWithYtDlp(url, platform, type, quality, id, cookies, maxMB) {
   const template = path.join(TEMP, `${id}.%(ext)s`);
   const height = Number(quality) >= 144 && Number(quality) <= 4320 && Number(quality) !== 192
     ? Number(quality) : 1080;
@@ -712,11 +739,7 @@ async function downloadWithYtDlp(url, platform, type, quality, id, cookies) {
     );
   } else {
     // Requested quality at most, preferring H.264/AAC so Discord and WhatsApp can play it.
-    base.push(
-      '-S', `res:${height},vcodec:h264,acodec:m4a`,
-      '-f', 'bv*+ba/b',
-      '--merge-output-format', 'mp4'
-    );
+    base.push(...videoFormatArgs(height, maxMB), '--merge-output-format', 'mp4');
   }
 
   const started = Date.now();
@@ -742,9 +765,9 @@ async function downloadWithYtDlp(url, platform, type, quality, id, cookies) {
 }
 
 // Every engine is a backup for the previous one.
-async function downloadMedia(url, platform, type, quality, id, cookies) {
+async function downloadMedia(url, platform, type, quality, id, cookies, maxMB) {
   const engines = [
-    ['yt-dlp', () => downloadWithYtDlp(url, platform, type, quality, id, cookies)]
+    ['yt-dlp', () => downloadWithYtDlp(url, platform, type, quality, id, cookies, maxMB)]
   ];
 
   if (platform === 'instagram') {
@@ -913,10 +936,14 @@ async function downloadHandler(req, res) {
       req.query.quality || req.body?.quality || '1080'
     ).replace(/[^0-9]/g, '').slice(0, 4) || '1080';
 
+    // Optional size target in MB for videos (10–MAX_DOWNLOAD_MB).
+    const wantedMB = Math.floor(Number(req.query.maxmb || req.body?.maxmb) || 0);
+    const maxMB = wantedMB >= 10 ? Math.min(wantedMB, MAX_MB) : 0;
+
     await withSlot(async () => {
       cookies = cookieFile(platform);
 
-      const result = await downloadMedia(url, platform, type, quality, id, cookies);
+      const result = await downloadMedia(url, platform, type, quality, id, cookies, maxMB);
       output = result.output;
 
       const stat = fs.statSync(output);

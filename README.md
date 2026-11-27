@@ -34,6 +34,8 @@ All endpoints except health require `x-api-key`.
 - `GET /api/v1/download?url=<encoded-url>&type=video&quality=1080`
 - `POST /api/v1/download` JSON `{ "url": "...", "type": "video", "quality": "1080" }`
 
+`maxmb=<size>` (optional, videos) picks a source that already fits that size. `quality` above 1080 (up to 1440) is only used when it fits.
+
 Downloads are streamed as binary. `type=audio` returns MP3; `type=video` requests MP4 where the source permits. The `/api/youtube/download` route is kept compatible with the current TAY WhatsApp `anydl.js` integration (`x-api-key`, `url`, `type`, `quality`).
 
 ## Connect TAY WhatsApp Bot
