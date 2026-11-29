@@ -34,6 +34,18 @@ All endpoints except health require `x-api-key`.
 - `GET /api/youtube/download?url=<encoded-url>&type=video&quality=1080`
 - `GET /api/v1/download?url=<encoded-url>&type=video&quality=1080`
 - `POST /api/v1/download` JSON `{ "url": "...", "type": "video", "quality": "1080" }`
+- `GET /api/v1/search?q=<name>&type=anime|manga|manhwa|manhua|series|movie`
+- `POST /api/v1/identify?type=anime|manga&origin=Manhwa|Manhua&only=SauceNAO,IQDB` with the image, sticker, GIF or video as the request body
+
+## Search
+
+Both search endpoints are SFW only: 18+ results are discarded.
+
+- `search` → `{ ok, type, results: [card] }`.
+- `identify` → `{ ok, match, guess, possible: [card], engines, lensUsed, errors }`. `match` is a reliable scene result; `possible` are catalog-confirmed candidates from the backup engines.
+- Optional variables: `SAUCENAO_KEY`, `SERPAPI_KEY` (Google Lens), `TMDB_KEY`, `TRACEMOE_KEY`.
+- `LENS_CLIENTS` (default `flux,whatsapp`): which API keys may spend Google Lens searches. Add `binox` to allow his server.
+- Optional `MAX_CONCURRENT_SEARCHES=3`, `MAX_SEARCH_UPLOAD_MB=40`.
 
 `maxmb=<size>` (optional, videos) picks a source that already fits that size. `quality` above 1080 (up to 1440) is only used when it fits.
 

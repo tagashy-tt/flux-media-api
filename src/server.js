@@ -8,6 +8,7 @@ const path = require('path');
 const { spawn } = require('child_process');
 const { Transform, Readable } = require('stream');
 const { pipeline } = require('stream/promises');
+const search = require('./search');
 
 const app = express();
 app.disable('x-powered-by');
@@ -904,7 +905,7 @@ app.get('/api/v1/health', (_req, res) => res.json({
 
 app.get('/api/v1/capabilities', auth, (_req, res) => res.json({
   platforms: ['youtube', 'instagram', 'tiktok', 'facebook', 'x', 'reddit', 'vimeo', 'soundcloud'],
-  operations: ['extract', 'download'],
+  operations: ['extract', 'download', 'search', 'identify'],
   youtube: ['mp3', 'video', 'shorts'],
   instagram: ['photos-album-metadata', 'separate-videos'],
   formats: ['mp4', 'mp3', 'jpg', 'jpeg', 'png', 'webp'],
@@ -1083,9 +1084,12 @@ app.get('/api/v1/download', auth, downloadHandler);
 app.post('/api/v1/download', auth, downloadHandler);
 app.get('/api/instagram/download', auth, downloadHandler);
 
+search.register(app, auth);
+
 app.use((err, _req, res, _next) => {
   console.error('[api] request error:', err.message);
   if (!res.headersSent) {
+    if (err.type === 'entity.too.large') return res.status(413).json({ error: 'File too large' });
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -1121,4 +1125,5 @@ app.listen(PORT, '0.0.0.0', () => {
   console.log(`[boot] Flux Media API listening on ${PORT}`);
   console.log(`[boot] Cobalt fallback: ${cobaltInstances().map(i => new URL(i.base).host).join(', ') || 'disabled'}`);
   probeInstagram().catch(e => console.log(`[probe] ig: ${e.message}`));
+  search.selfTest();
 });
