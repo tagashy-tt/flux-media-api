@@ -1,8 +1,10 @@
 'use strict';
 /**
  * engines.js — motores de reconocimiento por imagen y fichas por nombre (copiados de finder.js del bot de WhatsApp).
- * La API es SOLO SFW: los resultados +18 se descartan. Variables opcionales: TRACEMOE_KEY, SAUCENAO_KEY, TMDB_KEY.
+ * Los resultados +18 solo salen si la petición lo pide (y su clave puede), en texto y revisados (nunca menores). Variables opcionales: TRACEMOE_KEY, SAUCENAO_KEY, TMDB_KEY.
  */
+const catalog = require('./catalog');
+
 const clip = (s, n) => (String(s).length > n ? `${String(s).slice(0, n - 1)}…` : String(s));
 const UA = 'FluxBot/1.0';
 const strip = (h) => String(h || '').replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '').replace(/\n{2,}/g, '\n').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#039;/g, "'").trim();
@@ -104,9 +106,23 @@ async function resolveSeries(r, adult) {
 const MIN_SIM = { 'trace.moe': 0.88, SauceNAO: 0.80, IQDB: 0.80 };
 const ENGINES = [['trace.moe', traceMoe], ['SauceNAO', sauceNao], ['IQDB', iqdb]];
 
+/** Un resultado 18+ solo se muestra si su ficha de AniList se puede revisar y no tiene nada relacionado con menores. */
+async function adultIsSafe(r) {
+  try {
+    const byId = Number.isInteger(r.id);
+    const query = `query(${byId ? '$id:Int' : '$q:String'}){Media(${byId ? 'id:$id' : 'search:$q'}){title{romaji english native} synonyms genres tags{name} description(asHtml:false)}}`;
+    const j = await getJson('https://graphql.anilist.co', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query, variables: byId ? { id: r.id } : { q: r.title } }) });
+    const m = j.data?.Media;
+    if (!m) return false;
+    return catalog.isSafe({
+      adult: true, title: m.title.romaji || r.title, alt: [r.title, m.title.english, m.title.native, ...(m.synonyms || [])].filter(Boolean),
+      genres: (m.genres || []).join(', '), tags: (m.tags || []).map((t) => t.name), fullAbout: strip(m.description),
+    });
+  } catch { return false; }
+}
+
 /** Runs every engine in PARALLEL on each frame. Returns { best (reliable or null), guess (doubtful or null), errs, log }. */
-async function identify(frames, { only } = {}) {
-  const adult = false;
+async function identify(frames, { only, adult = false } = {}) {
   const want = only ? [].concat(only) : null;
   let best = null, guess = null; const errs = []; const log = [];
   for (let fi = 0; fi < frames.length; fi++) {
@@ -115,7 +131,7 @@ async function identify(frames, { only } = {}) {
       try {
         let r = await fn(f, adult);
         if (r?.kind === 'art') r = await resolveSeries(r, adult);
-        if (r?.adult) r = null; // la API es solo SFW
+        if (r?.adult && !(adult && await adultIsSafe(r))) r = null;
         if (!r) { log.push(`${name}: no result`); return; }
         log.push(`${name}: ${r.title || r.series} (${Math.round((r.similarity || 0) * 100)}%)`);
         if (r.similarity >= MIN_SIM[name]) { if (!best || r.similarity > best.similarity) best = r; }

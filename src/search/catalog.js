@@ -27,6 +27,7 @@ const forbiddenQuery = (q, adult) => BANNED.test(q) || /ロリ|ショタ|萝莉|
 function isSafe(item) {
   const blob = [item.title, ...(item.alt || []), item.genres, ...(item.tags || []), item.fullAbout].join(' \n ');
   if (BANNED.test(blob)) return false;
+  if (item.adult && !(item.tags || []).length && !item.genres) return false; // +18 sin nada que revisar: fuera
   return !(item.adult && minor(blob));
 }
 

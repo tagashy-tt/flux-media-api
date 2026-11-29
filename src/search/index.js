@@ -1,9 +1,12 @@
 'use strict';
 /**
- * Búsquedas de la API (solo SFW):
+ * Búsquedas de la API (SFW por defecto):
  *
  *   GET  /api/v1/search?q=<nombre>&type=anime|manga|manhwa|manhua|series|movie
  *   POST /api/v1/identify?type=anime|manga&origin=Manhwa|Manhua&only=SauceNAO,IQDB   (cuerpo = imagen, sticker, GIF o video)
+ *
+ * +18: `adult=1` (mezclados) o `adult=only`, solo para las claves de ADULT_CLIENTS (por defecto "flux"). Los +18 van
+ * en texto: sin imagen ni vista previa, y nunca nada relacionado con menores (filtro de catalog.js).
  *
  * Variables opcionales: SAUCENAO_KEY, SERPAPI_KEY, TMDB_KEY, TRACEMOE_KEY,
  * LENS_CLIENTS (claves que pueden gastar búsquedas de Google Lens; por defecto "flux,whatsapp"),
@@ -30,6 +33,15 @@ const ONLY = ['trace.moe', 'SauceNAO', 'IQDB'];
 const has = (name) => !!String(process.env[name] || '').trim();
 const lensAllowed = (client) => String(process.env.LENS_CLIENTS ?? 'flux,whatsapp').split(',').map((s) => s.trim()).includes(client);
 const fail = (status, message) => Object.assign(new Error(message), { status });
+const adultAllowed = (client) => String(process.env.ADULT_CLIENTS ?? 'flux').split(',').map((s) => s.trim()).includes(client);
+
+/** '' (solo SFW) · '1' (también +18) · 'only' (solo +18). */
+function adultMode(req) {
+  const mode = String(req.query.adult || '').toLowerCase();
+  if (!['1', 'only'].includes(mode)) return '';
+  if (!adultAllowed(req.clientName)) throw fail(403, 'Adult search is not enabled for this key');
+  return mode;
+}
 
 // Cola propia: las búsquedas no ocupan los turnos de descarga.
 let active = 0;
@@ -108,32 +120,33 @@ async function framesOf(buf) {
 const card = (m) => {
   if (!m) return null;
   const { fullAbout, tags, position, popularity, ...rest } = m;
+  if (rest.adult) { rest.image = null; if ('preview' in rest) rest.preview = null; } // +18: solo texto
   return { ...rest, ...(rest.alt ? { alt: rest.alt.slice(0, 40) } : {}) };
 };
 
-async function byName(q, type) {
+async function byName(q, type, adult = '') {
   if (type === 'series' || type === 'movie') {
     const found = await engines.firstOf(type === 'series'
       ? [() => engines.tmdb(q, 'tv'), () => engines.tvmaze(q)]
       : [() => engines.tmdb(q, 'movie'), () => engines.itunesMovie(q), () => engines.wiki(q)]);
     return { results: found ? [found] : [], failed: false };
   }
-  if (catalog.forbiddenQuery(q, false)) throw fail(400, "I can't search for that");
-  return catalog.search(q, { ...TYPES[type], adult: false });
+  if (catalog.forbiddenQuery(q, adult === 'only')) throw fail(400, "I can't search for that");
+  return catalog.search(q, { ...TYPES[type], adult: !!adult, onlyAdult: adult === 'only' });
 }
 
-async function identifyFile(buf, { type, origin, only, client }) {
+async function identifyFile(buf, { type, origin, only, client, adult = false }) {
   const frames = await framesOf(buf);
-  const { best, guess, errs } = await engines.identify(frames, { only });
+  const { best, guess, errs } = await engines.identify(frames, { only, adult });
   const lens = has('SERPAPI_KEY') && lensAllowed(client);
   let possible = []; let log = [];
   if (!best) {
-    const more = await imagesearch.find(frames[Math.floor((frames.length - 1) / 2)], { type, origin, adult: false, lens });
+    const more = await imagesearch.find(frames[Math.floor((frames.length - 1) / 2)], { type, origin, adult, lens });
     possible = more.matches; log = more.log;
     console.log(`[search] respaldos: ${log.join(' | ') || 'ninguno'} → ${possible.length} confirmadas`);
   }
   return {
-    match: best, guess: best ? null : guess, possible: possible.filter((m) => !m.adult).map(card),
+    match: card(best), guess: best || !guess ? null : card(guess), possible: possible.filter((m) => adult || !m.adult).map(card),
     engines: { saucenao: has('SAUCENAO_KEY'), lens },
     lensUsed: log.some((l) => /^Lens: \d/.test(l)),
     errors: [...errs, ...log.filter((l) => /ERROR/.test(l))].length,
@@ -158,7 +171,8 @@ function register(app, auth) {
     const type = String(req.query.type || 'anime').toLowerCase();
     if (!q) throw fail(400, 'Missing q');
     if (!Object.hasOwn(TYPES, type) && type !== 'series' && type !== 'movie') throw fail(400, 'type must be anime, manga, manhwa, manhua, series or movie');
-    const { results, failed } = await queued(() => byName(q, type));
+    const adult = adultMode(req);
+    const { results, failed } = await queued(() => byName(q, type, adult));
     if (failed) throw fail(502, 'The search sources are not answering right now');
     console.log(`[search] ${req.clientName} ${type} → ${results.length}`);
     return { type, results: results.map(card) };
@@ -169,7 +183,8 @@ function register(app, auth) {
     const type = String(req.query.type || 'anime').toLowerCase() === 'manga' ? 'MANGA' : 'ANIME';
     const origin = ['Manhwa', 'Manhua'].includes(req.query.origin) ? req.query.origin : null;
     const only = String(req.query.only || '').split(',').filter((n) => ONLY.includes(n));
-    return queued(() => identifyFile(req.body, { type, origin, only: only.length ? only : undefined, client: req.clientName }));
+    const adult = !!adultMode(req);
+    return queued(() => identifyFile(req.body, { type, origin, only: only.length ? only : undefined, client: req.clientName, adult }));
   }));
 }
 

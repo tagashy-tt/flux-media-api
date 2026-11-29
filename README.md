@@ -39,7 +39,8 @@ All endpoints except health require `x-api-key`.
 
 ## Search
 
-Both search endpoints are SFW only: 18+ results are discarded.
+Both search endpoints are SFW by default. `adult=1` adds 18+ results and `adult=only` returns only those, for the keys in
+`ADULT_CLIENTS` (default `flux`). 18+ results are text only (no image or preview) and anything involving minors is always discarded.
 
 - `search` → `{ ok, type, results: [card] }`.
 - `identify` → `{ ok, match, guess, possible: [card], engines, lensUsed, errors }`. `match` is a reliable scene result; `possible` are catalog-confirmed candidates from the backup engines.
