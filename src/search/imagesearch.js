@@ -78,9 +78,36 @@ function titleCandidates(titles) {
   return [...found.values()].filter((c) => c.comic || c.count >= 2).sort((a, b) => b.weight - a.weight).slice(0, 6).map((c) => c.name);
 }
 
+const LENS_MAX = 500 * 1024;
+const ffmpegBin = () => { try { return require('./videotools').FFMPEG_BIN || 'ffmpeg'; } catch { return 'ffmpeg'; } };
+
+/** Imagen grande → JPEG reducido para Lens (JPG, PNG o WEBP; el lector se fija por sus primeros bytes). Si no se puede, null. */
+async function shrink(buf) {
+  const demuxer = buf[0] === 0xff && buf[1] === 0xd8 ? 'jpeg_pipe'
+    : buf.toString('latin1', 1, 4) === 'PNG' ? 'png_pipe'
+      : buf.toString('latin1', 8, 12) === 'WEBP' ? 'webp_pipe' : null;
+  if (!demuxer) return null;
+  for (const [side, q] of [[1280, 4], [900, 6], [640, 9]]) {
+    const out = await new Promise((resolve) => {
+      const chunks = [];
+      const p = require('child_process').spawn(ffmpegBin(), ['-v', 'error', '-protocol_whitelist', 'pipe', '-f', demuxer, '-i', 'pipe:0', '-frames:v', '1',
+        '-vf', `scale=w='min(${side},iw)':h='min(${side},ih)':force_original_aspect_ratio=decrease`, '-q:v', String(q), '-f', 'mjpeg', 'pipe:1'],
+        { stdio: ['pipe', 'pipe', 'ignore'], timeout: 20_000, killSignal: 'SIGKILL' });
+      p.stdout.on('data', (d) => chunks.push(d));
+      p.stdin.on('error', () => {});
+      p.on('error', () => resolve(null));
+      p.on('close', (code) => resolve(code === 0 ? Buffer.concat(chunks) : null));
+      p.stdin.end(buf);
+    });
+    if (out?.length > 100 && out.length <= LENS_MAX) return out;
+  }
+  return null;
+}
+
 async function lensTitles(buf, { fetchImpl = fetch, key = String(process.env.SERPAPI_KEY || '').trim() } = {}) {
   if (!key) return null;
-  if (buf.length > 500 * 1024) throw new Error('imagen demasiado grande para Lens');
+  if (buf.length > LENS_MAX) buf = await shrink(buf);
+  if (!buf) throw new Error('imagen demasiado grande para Lens');
   const fd = new FormData();
   fd.append('image', new Blob([buf], { type: 'image/jpeg' }), 'q.jpg');
   fd.append('api_key', key);
