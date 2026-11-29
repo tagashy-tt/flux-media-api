@@ -46,7 +46,9 @@ let active = 0;
 
 const keys = [
   process.env.FLUX_API_KEY && { name: 'flux', value: process.env.FLUX_API_KEY },
-  process.env.WHATSAPP_API_KEY && { name: 'whatsapp', value: process.env.WHATSAPP_API_KEY }
+  process.env.WHATSAPP_API_KEY && { name: 'whatsapp', value: process.env.WHATSAPP_API_KEY },
+  // Separate key for Binox's server: delete the variable to revoke it without touching the others.
+  process.env.BINOX_API_KEY && { name: 'binox', value: process.env.BINOX_API_KEY }
 ].filter(Boolean);
 
 function safeEqual(a, b) {

@@ -11,6 +11,7 @@ Private extraction API intended to be shared by Flux Bot and TAY WhatsApp Bot.
 5. Add variables in Railway:
    - `FLUX_API_KEY`: long random secret used only by Flux Bot.
    - `WHATSAPP_API_KEY`: a different long random secret used only by WhatsApp.
+   - Optional `BINOX_API_KEY`: separate secret for Binox's own server. On that server it goes in `WHATSAPP_API_KEY`, together with `FLUX_MEDIA_API_URL`. Delete the variable here to revoke access.
    - Optional `YT_COOKIES_B64` and `IG_COOKIES_B64`: base64-encoded Netscape cookie files, only if you are authorized to use those sessions. Do not commit cookie files.
    - Optional `MAX_DOWNLOAD_MB=180`, `DOWNLOAD_TIMEOUT_SEC=240`, `MAX_CONCURRENT_DOWNLOADS=2`.
 6. Generate a Railway public domain.
