@@ -5,6 +5,8 @@
  *   GET  /api/v1/search?q=<nombre>&type=anime|manga|manhwa|manhua|series|movie
  *   POST /api/v1/identify?type=anime|manga&origin=Manhwa|Manhua&only=SauceNAO,IQDB   (cuerpo = imagen, sticker, GIF o video)
  *
+ * identify sin `adult` y con una imagen +18: `restricted: true` y ninguna ficha (no se ofrece otra obra en su lugar).
+ *
  * +18: `adult=1` (mezclados) o `adult=only`, solo para las claves de ADULT_CLIENTS (por defecto "flux"). Los +18 van
  * en texto: sin imagen ni vista previa, y nunca nada relacionado con menores (filtro de catalog.js).
  *
@@ -139,14 +141,14 @@ async function identifyFile(buf, { type, origin, only, client, adult = false }) 
   const frames = await framesOf(buf);
   const { best, guess, errs } = await engines.identify(frames, { only, adult });
   const lens = has('SERPAPI_KEY') && lensAllowed(client);
-  let possible = []; let log = [];
+  let possible = []; let log = []; let restricted = false;
   if (!best) {
     const more = await imagesearch.find(frames[Math.floor((frames.length - 1) / 2)], { type, origin, adult, lens });
-    possible = more.matches; log = more.log;
-    console.log(`[search] respaldos: ${log.join(' | ') || 'ninguno'} → ${possible.length} confirmadas`);
+    possible = more.matches; log = more.log; restricted = !!more.restricted;
+    console.log(`[search] respaldos: ${log.join(' | ') || 'ninguno'} → ${possible.length} confirmadas${restricted ? ' (+18, no pedido)' : ''}`);
   }
   return {
-    match: card(best), guess: best || !guess ? null : card(guess), possible: possible.filter((m) => adult || !m.adult).map(card),
+    match: card(best), guess: best || !guess ? null : card(guess), possible: possible.filter((m) => adult || !m.adult).map(card), restricted,
     engines: { saucenao: has('SAUCENAO_KEY'), lens },
     lensUsed: log.some((l) => /^Lens: \d/.test(l)),
     errors: [...errs, ...log.filter((l) => /ERROR/.test(l))].length,

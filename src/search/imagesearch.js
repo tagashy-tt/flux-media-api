@@ -130,10 +130,11 @@ function sameWork(name, item, loose) {
   return s >= 94 || (s >= (loose ? 62 : 76) && words >= (loose ? 2 : 3));
 }
 
-async function confirm(name, { types, origin, adult, loose, search }) {
+/** Se busca incluyendo +18 para saber de qué obra se trata; gate() decide qué se puede enseñar. */
+async function confirm(name, { types, origin, loose, search }) {
   for (const type of types) {
     try {
-      const { results } = await search(name, { type, origin: type === 'MANGA' ? origin : null, adult });
+      const { results } = await search(name, { type, origin: type === 'MANGA' ? origin : null, adult: true });
       const hit = results.find((r) => sameWork(name, r, loose));
       if (hit) return { ...hit, kind: type, matched: name };
     } catch (e) { console.warn('[imagen] no se pudo confirmar la obra:', e.message); }
@@ -143,9 +144,16 @@ async function confirm(name, { types, origin, adult, loose, search }) {
 
 const unique = (list) => { const seen = new Set(); return list.filter((x) => x && !seen.has(`${x.kind}|${plain(x.title)}`) && seen.add(`${x.kind}|${plain(x.title)}`)); };
 
+/** Sin +18: si lo primero que saldría es +18, se avisa (restricted) en vez de enseñar otra obra en su lugar. */
+function gate(matches, adult) {
+  if (adult) return { matches };
+  if (matches[0]?.adult) return { matches: [], restricted: true };
+  return { matches: matches.filter((m) => !m.adult) };
+}
+
 /**
  * Busca una imagen en los respaldos. type: 'ANIME' | 'MANGA' (el preferido; se prueba también el otro).
- * Devuelve { matches: [ficha + { via, character }], log: [texto] }.
+ * Devuelve { matches: [ficha + { via, character }], restricted?, log: [texto] }.
  */
 async function find(buf, { type = 'ANIME', origin = null, adult = false, lens = true, fetchImpl = fetch, search = catalog.search } = {}) {
   const types = [type, type === 'ANIME' ? 'MANGA' : 'ANIME'];
@@ -157,9 +165,9 @@ async function find(buf, { type = 'ANIME', origin = null, adult = false, lens = 
       // Un nombre de una sola palabra solo cuenta si es el más repetido (si no, suele ser el sitio o un grupo).
       const names = titleCandidates(titles).filter((n, i) => i === 0 || n.split(' ').length > 1);
       log.push(`Lens: ${titles.length} páginas, nombres: ${names.join(' / ') || 'ninguno'}`);
-      const matches = unique(await Promise.all(names.map((n) => confirm(n, { types, origin, adult, search }))));
+      const matches = unique(await Promise.all(names.map((n) => confirm(n, { types, origin, search }))));
       if (origin) matches.sort((a, b) => (b.type === origin) - (a.type === origin)); // /manhwa: los manhwas primero
-      if (matches.length) return { matches: matches.map((m) => ({ ...m, via: 'Google Lens' })), log };
+      if (matches.length) return { ...gate(matches.map((m) => ({ ...m, via: 'Google Lens' })), adult), log };
     }
   } catch (e) { log.push(`Lens: ERROR ${e.message}`); }
 
@@ -170,10 +178,10 @@ async function find(buf, { type = 'ANIME', origin = null, adult = false, lens = 
       // Solo sus respuestas seguras: cuando duda propone personajes al azar. Conoce sobre todo anime y juegos, así que
       // en /manga y /manhwa solo vale si la obra es de ese tipo.
       const matches = unique(await Promise.all(found.filter((f) => f.sure).map(async (f) => {
-        const hit = await confirm(f.work, { types: type === 'MANGA' ? ['MANGA'] : types, origin, adult, loose: true, search });
+        const hit = await confirm(f.work, { types: type === 'MANGA' ? ['MANGA'] : types, origin, loose: true, search });
         return hit && (!origin || hit.type === origin) && { ...hit, character: f.character, via: 'AnimeTrace' };
       })));
-      if (matches.length) return { matches, log };
+      if (matches.length) return { ...gate(matches, adult), log };
     } catch (e) { log.push(`AnimeTrace: ERROR ${e.message}`); }
   }
   return { matches: [], log };
@@ -196,7 +204,7 @@ async function selfTest({ fetchImpl = fetch } = {}) {
     const url = (await r.json()).data?.Character?.image?.large;
     const img = Buffer.from(await (await fetchImpl(url, { signal: AbortSignal.timeout(15_000) })).arrayBuffer());
     const found = await animeTrace(img, { fetchImpl });
-    const hit = found[0] ? await confirm(found[0].work, { types: ['ANIME', 'MANGA'], adult: false, loose: true, search: (q, o) => catalog.search(q, { ...o, fetchImpl }) }) : null;
+    const hit = found[0] ? await confirm(found[0].work, { types: ['ANIME', 'MANGA'], loose: true, search: (q, o) => catalog.search(q, { ...o, fetchImpl }) }) : null;
     console.log(`[imagen] AnimeTrace responde: ${found[0] ? `${found[0].work} / ${found[0].character}` : 'sin resultados'} · confirmado: ${hit ? hit.title : 'no'} · ${lens}`);
   } catch (e) { console.log(`[imagen] AnimeTrace ✗ (${e.message}) · ${lens}`); }
 }
