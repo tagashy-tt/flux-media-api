@@ -58,6 +58,9 @@ const SITES = /\b(pinterest|reddit|facebook|instagram|tiktok|youtube|twitter|fan
 
 const SITE_WORD = /^(manhwa|manhua|manga|toon)\w+$|^\w+(toons?|scans?|manga|manhwa|comics?)$/i; // "ManhwaRead", "Hiperdex Scans"…
 
+// El sitio o grupo pegado al final del nombre ("Love Quest TOPTOON", "Love Quest Scan").
+const SITE_TAIL = /(\s+(toptoon|toomics|lezhin|tappytoon|newtoki|toonkor|scans?|scanlations?))+$/i;
+
 /** De los títulos de página saca posibles nombres de obra, ordenados por cuántas veces (y qué tan arriba) aparecen. */
 function titleCandidates(titles) {
   const found = new Map();
@@ -66,7 +69,7 @@ function titleCandidates(titles) {
     const seen = new Set();
     for (const part of String(raw).split(/\s*[|»·•–—]\s*|\s+-\s+|:\s+/)) {
       if (SITES.test(part)) continue;
-      const name = part.replace(/\[[^\]]*\]|\([^)]*\)/g, ' ').replace(NOISE, ' ').replace(/[^\p{L}\p{N}'’!?., ]+/gu, ' ').replace(/\s+/g, ' ').replace(/^[\s.,]+|[\s.,]+$/g, '').trim();
+      const name = part.replace(/\[[^\]]*\]|\([^)]*\)/g, ' ').replace(NOISE, ' ').replace(/[^\p{L}\p{N}'’!?., ]+/gu, ' ').replace(/\s+/g, ' ').replace(/^[\s.,]+|[\s.,]+$/g, '').trim().replace(SITE_TAIL, '');
       const key = core.fold(name) || name;
       if (name.length < 3 || name.length > 80 || /^\d+$/.test(name) || SITE_WORD.test(name) || name.split(' ').length > 14 || seen.has(key)) continue;
       seen.add(key);
