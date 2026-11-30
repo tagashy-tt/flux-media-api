@@ -80,12 +80,24 @@ function seriesFromTags(tags) {
   if (top) return { series: top[0].replace(/_/g, ' '), character: character.replace(/_/g, ' ') };
   return null;
 }
+// IQDB a veces no responde: se le espera poco y, tras 2 fallos seguidos, se deja de consultar 10 minutos.
+const IQDB_WAIT_MS = 8_000;
+const iqdbDown = { fails: 0, until: 0 };
 async function iqdb(buf) {
+  if (Date.now() < iqdbDown.until) return null;
   const fd = new FormData();
   fd.append('file', new Blob([buf], { type: 'image/jpeg' }), 'q.jpg');
-  const r = await fetch('https://iqdb.org/', { method: 'POST', body: fd, headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(20_000) });
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
-  const best = parseIqdb(await r.text()).sort((a, b) => b.similarity - a.similarity).map(x => ({ x, s: seriesFromTags(x.tags) })).find(y => y.s);
+  let html;
+  try {
+    const r = await fetch('https://iqdb.org/', { method: 'POST', body: fd, headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(IQDB_WAIT_MS) });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    html = await r.text();
+    iqdbDown.fails = 0;
+  } catch (error) {
+    if (++iqdbDown.fails >= 2) { iqdbDown.until = Date.now() + 10 * 60_000; iqdbDown.fails = 0; console.warn('[finder] IQDB no responde: se salta 10 minutos'); }
+    throw error;
+  }
+  const best = parseIqdb(html).sort((a, b) => b.similarity - a.similarity).map(x => ({ x, s: seriesFromTags(x.tags) })).find(y => y.s);
   if (!best) return null;
   return { kind: 'art', engine: 'IQDB', similarity: best.x.similarity, series: best.s.series, character: best.s.character, preview: null, image: null };
 }
