@@ -439,6 +439,11 @@ async function instagramEmbedItems(url) {
 
 // yt-dlp reads public posts without any login (it needs curl-cffi to look like a browser).
 // Photos come without "formats": their image is the largest thumbnail.
+function isVideoNode(node) {
+  return Number(node.duration) > 0 || node.is_video === true || /video/i.test(String(node.media_type || node.vcodec || ''))
+    || /^(mp4|m4v|mov|webm)$/i.test(String(node.ext || '')) || /\.(mp4|m4v|mov|webm)(\?|$)/i.test(String(node.url || ''));
+}
+
 function ytDlpMediaList(info) {
   const nodes = Array.isArray(info?.entries) && info.entries.length ? info.entries : [info];
   const area = f => (f.height || 0) * (f.width || 1);
@@ -460,6 +465,10 @@ function ytDlpMediaList(info) {
       });
     } else if (formats.length) {
       throw new Error('Video without a complete file');
+    } else if (isVideoNode(node)) {
+      // Sin sesión yt-dlp a veces no da el archivo de un video (reel, diapositiva animada, foto en movimiento) y solo trae su
+      // miniatura: enviarla sería mandar la foto fija. Se falla para que lo intente el siguiente método.
+      throw new Error('Video without formats (only its thumbnail)');
     } else {
       const image = (node.thumbnails || []).filter(t => /^https:\/\//i.test(t.url || ''))
         .sort((a, b) => area(b) - area(a))[0];
