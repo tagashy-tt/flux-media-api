@@ -4,6 +4,7 @@
  * Los resultados +18 solo salen si la petición lo pide (y su clave puede), en texto y revisados (nunca menores). Variables opcionales: TRACEMOE_KEY, SAUCENAO_KEY, TMDB_KEY.
  */
 const catalog = require('./catalog');
+const imagesearch = require('./imagesearch');
 
 const clip = (s, n) => (String(s).length > n ? `${String(s).slice(0, n - 1)}…` : String(s));
 const UA = 'FluxBot/1.0';
@@ -117,6 +118,7 @@ async function resolveSeries(r, adult) {
 // Similitud mínima para fiarse de cada motor (trace.moe por debajo de ~0.88 casi siempre se equivoca con arte/portadas).
 const MIN_SIM = { 'trace.moe': 0.88, SauceNAO: 0.80, IQDB: 0.80 };
 const ENGINES = [['trace.moe', traceMoe], ['SauceNAO', sauceNao], ['IQDB', iqdb]];
+const CONSENSUS_SIM = 0.80; // parecido con el que un fotograma "vota" por un anime
 
 /** Un resultado 18+ solo se muestra si su ficha de AniList se puede revisar y no tiene nada relacionado con menores. */
 async function adultIsSafe(r) {
@@ -137,6 +139,8 @@ async function adultIsSafe(r) {
 async function identify(frames, { only, adult = false } = {}) {
   const want = only ? [].concat(only) : null;
   let best = null, guess = null; const errs = []; const log = [];
+  const votes = new Map(); // anime → en cuántos fotogramas lo vio trace.moe con un parecido aceptable
+  const animeKey = (r) => String(r.id || r.title || '').toLowerCase();
   for (let fi = 0; fi < frames.length; fi++) {
     const f = frames[fi];
     const jobs = ENGINES.filter(([name]) => (!want || want.includes(name)) && !(name === 'IQDB' && fi > 0)).map(async ([name, fn]) => {
@@ -146,6 +150,11 @@ async function identify(frames, { only, adult = false } = {}) {
         if (r?.adult && !(adult && await adultIsSafe(r))) r = null;
         if (!r) { log.push(`${name}: no result`); return; }
         log.push(`${name}: ${r.title || r.series} (${Math.round((r.similarity || 0) * 100)}%)`);
+        if (name === 'trace.moe' && r.similarity >= CONSENSUS_SIM) {
+          const v = votes.get(animeKey(r)) || { count: 0, r };
+          v.count++; if (r.similarity > v.r.similarity) v.r = r;
+          votes.set(animeKey(r), v);
+        }
         if (r.similarity >= MIN_SIM[name]) { if (!best || r.similarity > best.similarity) best = r; }
         else if (!guess || r.similarity > guess.similarity) guess = r;
       } catch (e) { errs.push(`${name}: ${e.message}`); log.push(`${name}: ERROR ${e.message}`); }
@@ -153,6 +162,25 @@ async function identify(frames, { only, adult = false } = {}) {
     await Promise.all(jobs);
     if (best && best.similarity >= 0.92) break;
     if (fi < frames.length - 1) await new Promise(r => setTimeout(r, 1100)); // trace.moe rate limit
+  }
+  // Ningún fotograma llegó solo al mínimo, pero el mismo anime salió en dos o más: es fiable.
+  const agreed = () => [...votes.values()].filter((v) => v.count >= 2).sort((a, b) => b.count - a.count || b.r.similarity - a.r.similarity)[0];
+  if (!best) best = agreed()?.r || null;
+  // Edit vertical: se prueba una vez más con la franja central, solo en trace.moe.
+  if (!best && frames.length && (!want || want.includes('trace.moe'))) {
+    try {
+      const band = await imagesearch.centerBand(frames[Math.floor((frames.length - 1) / 2)]);
+      if (band) {
+        if (frames.length === 1) await new Promise(r => setTimeout(r, 1100));
+        let r = await traceMoe(band, adult);
+        if (r?.adult && !(adult && await adultIsSafe(r))) r = null;
+        if (r) {
+          log.push(`trace.moe (centro): ${r.title} (${Math.round((r.similarity || 0) * 100)}%)`);
+          if (r.similarity >= MIN_SIM['trace.moe'] || (r.similarity >= CONSENSUS_SIM && votes.has(animeKey(r)))) best = r;
+          else if (!guess || r.similarity > guess.similarity) guess = r;
+        }
+      }
+    } catch (e) { log.push(`trace.moe (centro): ERROR ${e.message}`); }
   }
   console.log(`[finder] ${log.join(' | ')}`);
   return { best, guess, errs, log };

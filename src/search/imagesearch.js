@@ -53,7 +53,7 @@ async function animeTrace(buf, { fetchImpl = fetch } = {}) {
 // ─── Google Lens (SerpApi) ───────────────────────────────────────────────────
 
 const COMIC_WORDS = /\b(manhwa\w*|manhua\w*|manga\w*|webtoons?\w*|webcomics?|chapters?|scans?|toons?|comics?|toomics|lezhin|toptoon|tappytoon|toonily)\b|\bch\.? ?\d+|만화|웹툰|漫画|漫畫/i;
-const NOISE = /\b(read|reading|online|free|raw|english|espa[ñn]ol|sub espa[ñn]ol|manhwa|manhua|manga|webtoon|webcomic|comics?|official|all chapters?|latest chapters?|full)\b|\b(chapter|chap|ch|episode|ep|cap[íi]tulo|season|vol(ume)?)\.? ?\d+(\.\d+)?\b|만화|웹툰|漫画|漫畫/gi;
+const NOISE = /\b(read|reading|online|free|raw|english|espa[ñn]ol|sub espa[ñn]ol|manhwa|manhua|manga|webtoon|webcomic|comics?|official|all chapters?|latest chapters?|full)\b|\b(chapter|chap|ch|episode|ep|cap[íi]tulo|season|vol(ume)?|page|pg)\.? ?\d+(\.\d+)?\b|\b(recommendations?|recomendaci[oó]n(es)?|recommended|edits?|amv|mmv|fyp\w*|foryou\w*|shorts|spoilers?|prediksi|tittle)\b|\bon x\b|만화|웹툰|漫画|漫畫/gi;
 const SITES = /\b(pinterest|reddit|facebook|instagram|tiktok|youtube|twitter|fandom|wiki(pedia)?|amazon|ebay|aliexpress|shopee|wallpapers?|asura|reaper|flame|mangadex|mangakakalot|manganato|bato|toonily|webtoons|tappytoon|tapas|lezhin|toomics)\b|\.(com|net|org|io|to|me)\b/i;
 
 const SITE_WORD = /^(manhwa|manhua|manga|toon)\w+$|^\w+(toons?|scans?|manga|manhwa|comics?)$/i; // "ManhwaRead", "Hiperdex Scans"…
@@ -69,7 +69,7 @@ function titleCandidates(titles) {
     const seen = new Set();
     for (const part of String(raw).split(/\s*[|»·•–—]\s*|\s+-\s+|:\s+/)) {
       if (SITES.test(part)) continue;
-      const name = part.replace(/\[[^\]]*\]|\([^)]*\)/g, ' ').replace(NOISE, ' ').replace(/[^\p{L}\p{N}'’!?., ]+/gu, ' ').replace(/\s+/g, ' ').replace(/^[\s.,]+|[\s.,]+$/g, '').trim().replace(SITE_TAIL, '');
+      const name = part.replace(/\[[^\]]*\]|\([^)]*\)/g, ' ').replace(NOISE, ' ').replace(/[^\p{L}\p{N}'’!?., ]+/gu, ' ').replace(/\s+/g, ' ').replace(/^[\s.,]+|[\s.,]+$/g, '').trim().replace(SITE_TAIL, '').replace(/^(of|from|de) (?=\S+ \S)/i, '');
       const key = core.fold(name) || name;
       if (name.length < 3 || name.length > 80 || /^\d+$/.test(name) || SITE_WORD.test(name) || name.split(' ').length > 14 || seen.has(key)) continue;
       seen.add(key);
@@ -119,6 +119,41 @@ async function lensTitles(buf, { fetchImpl = fetch, key = String(process.env.SER
   const j = await json(fetchImpl, `https://serpapi.com/search.json?engine=google_lens&hl=en&image_id=${encodeURIComponent(up.image_id)}&api_key=${encodeURIComponent(key)}`, {}, 40_000);
   const graph = [].concat(j.knowledge_graph || []).map((g) => g?.title);
   return [...graph, ...(j.exact_matches || []).map((m) => m.title), ...(j.visual_matches || []).map((m) => m.title)].filter(Boolean);
+}
+
+// ─── Recorte central ─────────────────────────────────────────────────────────
+
+/** Ancho y alto de un JPEG (por su cabecera SOF), o null. */
+function jpegSize(buf) {
+  if (!buf || buf[0] !== 0xff || buf[1] !== 0xd8) return null;
+  for (let i = 2; i + 9 < buf.length;) {
+    if (buf[i] !== 0xff) { i++; continue; }
+    const m = buf[i + 1];
+    if (m === 0xff) { i++; continue; }
+    if (m === 0x01 || (m >= 0xd0 && m <= 0xd9)) { i += 2; continue; }
+    if (m >= 0xc0 && m <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(m)) return { h: buf.readUInt16BE(i + 5), w: buf.readUInt16BE(i + 7) };
+    i += 2 + buf.readUInt16BE(i + 2);
+  }
+  return null;
+}
+
+/**
+ * Los edits verticales suelen llevar la escena en una franja 16:9 al centro (con fondo borroso y texto arriba y abajo):
+ * devuelve esa franja, o null si la imagen no es vertical o casi cuadrada.
+ */
+async function centerBand(buf) {
+  const size = jpegSize(buf);
+  if (!size || size.h <= size.w * 0.8 || size.w < 160) return null;
+  return new Promise((resolve) => {
+    const chunks = [];
+    const p = require('child_process').spawn(ffmpegBin(), ['-v', 'error', '-protocol_whitelist', 'pipe', '-f', 'jpeg_pipe', '-i', 'pipe:0', '-frames:v', '1',
+      '-vf', 'crop=iw:trunc(iw*9/32)*2', '-q:v', '4', '-f', 'mjpeg', 'pipe:1'], { stdio: ['pipe', 'pipe', 'ignore'], timeout: 20_000, killSignal: 'SIGKILL' });
+    p.stdout.on('data', (d) => chunks.push(d));
+    p.stdin.on('error', () => {});
+    p.on('error', () => resolve(null));
+    p.on('close', (code) => { const out = Buffer.concat(chunks); resolve(code === 0 && out.length > 1000 ? out : null); });
+    p.stdin.end(buf);
+  });
 }
 
 // ─── Confirmar en el catálogo ────────────────────────────────────────────────
@@ -212,4 +247,4 @@ async function selfTest({ fetchImpl = fetch } = {}) {
   } catch (e) { console.log(`[imagen] AnimeTrace ✗ (${e.message}) · ${lens}`); }
 }
 
-module.exports = { find, animeTrace, lensTitles, lensStatus, parseAnimeTrace, titleCandidates, sameWork, selfTest };
+module.exports = { find, animeTrace, lensTitles, lensStatus, parseAnimeTrace, titleCandidates, sameWork, centerBand, jpegSize, selfTest };

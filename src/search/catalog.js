@@ -140,12 +140,31 @@ function merge(lists) {
   return out;
 }
 
+const SEASON = /\([^)]*\)|\b(season|temporada|part|parte)\s*\d+\b|\b\d+(st|nd|rd|th) season\b/gi;
+// Parecido del nombre, contando también lo escrito sin "season 2" y similares.
+const matchScore = (q, x) => {
+  const names = [x.title, x.english, ...(x.alt || [])].filter(Boolean);
+  const bare = String(q).replace(SEASON, ' ').replace(/\s+/g, ' ').trim();
+  return Math.max(core.score(q, names), bare && bare !== q ? core.score(bare, names) - 2 : 0);
+};
+
 function sortResults(q, items, origin, onlyAdult = false) {
   const total = (x) => {
-    const s = core.score(q, [x.title, x.english, ...x.alt].filter(Boolean));
-    return s + Math.max(0, 25 - x.position * 3) + Math.min(15, Math.log10(x.popularity + 1) * 3) + (origin && x.type === origin ? 40 : 0) - (x.adult && !onlyAdult ? 12 : 0);
+    const s = matchScore(q, x);
+    // El nombre exacto pesa más que la popularidad; el tipo pedido (/manhwa) solo cuenta de lleno si el nombre se parece.
+    return s + (s >= 94 ? 35 : 0) + Math.max(0, 25 - x.position * 3) + Math.min(15, Math.log10(x.popularity + 1) * 3) + (origin && x.type === origin ? (s >= 60 ? 40 : 10) : 0) - (x.adult && !onlyAdult ? 12 : 0);
   };
   return items.map((x) => ({ x, t: total(x) })).sort((a, b) => b.t - a.t).map((a) => a.x);
+}
+
+/** Lo escrito sin lo que no es parte del nombre: comillas, "manhwa"/"anime" sueltos y "capítulo 12". */
+function cleanQuery(q) {
+  const s = String(q || '').replace(/["“”«»]+/g, ' ')
+    .replace(/(^|\s)(chapter|chap|cap[ií]tulo|cap|episode|episodio|ep)\.? ?#?\d+(\.\d+)?(?=\s|$)/gi, ' ')
+    .replace(/\s+/g, ' ').trim();
+  const KIND = '(?:manhwa|manwha|manhua|manga|anime|webtoon|c[oó]mic)';
+  const t = s.replace(new RegExp(`^(?:(?:el|la|the) )?${KIND}(?: (?:de|of|called|llamado))? (?=\\S)`, 'i'), '').replace(new RegExp(` ${KIND}$`, 'i'), '').trim();
+  return t || s || String(q || '').trim();
 }
 
 /** Versiones más simples de lo buscado, por si no hay resultados con el texto completo. */
@@ -159,25 +178,31 @@ function simpler(q) {
  * Busca por nombre. type: 'ANIME' | 'MANGA' · adult: permitir 18+ · onlyAdult: solo 18+ · origin: 'Manhwa' | 'Manhua' (van primero).
  * Devuelve { results, failed } (failed = ninguna fuente respondió).
  */
-async function search(q, { type = 'MANGA', adult = false, onlyAdult = false, origin = null, fetchImpl = fetch } = {}) {
+async function search(raw, { type = 'MANGA', adult = false, onlyAdult = false, origin = null, fetchImpl = fetch } = {}) {
   const allowAdult = adult || onlyAdult;
+  const q = cleanQuery(raw);
   let answered = false;
+  let found = []; // lo reunido hasta ahora
   for (const text of [q, ...simpler(q)]) {
     const settled = await Promise.allSettled(Object.entries(SOURCES).map(async ([name, fn]) => {
       try { return await fn(fetchImpl, text, type, allowAdult); } catch (e) { console.warn(`[catalog] ${name}: ${e.message}`); throw e; }
     }));
     const lists = settled.filter((s) => s.status === 'fulfilled').map((s) => s.value);
     answered ||= lists.length > 0;
-    let results = merge(lists).filter(isSafe).filter((x) => (onlyAdult ? x.adult : allowAdult || !x.adult));
-    if (results.length) {
-      results = sortResults(q, results, origin, onlyAdult).slice(0, 10)
-        // 18+: sin imagen, y sin enlaces a sitios de lectura (solo la ficha de AniList / MangaUpdates)
-        .map((x) => (x.adult ? { ...x, image: null, link: /anilist\.co|mangaupdates\.com/i.test(x.link || '') ? x.link : null } : x))
-        .map((x) => (x.english && keyOf(x.english) === keyOf(x.title) ? { ...x, english: '' } : x));
-      return { results, failed: false };
-    }
+    found = [...found, lists];
+    // Si nada de lo encontrado se parece al nombre, se prueba también con una versión más simple y se juntan.
+    const results = merge(found.flat()).filter(isSafe).filter((x) => (onlyAdult ? x.adult : allowAdult || !x.adult));
+    if (results.some((x) => matchScore(q, x) >= 62)) return { results: finish(q, results, origin, onlyAdult), failed: false };
   }
-  return { results: [], failed: !answered };
+  const rest = merge(found.flat()).filter(isSafe).filter((x) => (onlyAdult ? x.adult : allowAdult || !x.adult));
+  return rest.length ? { results: finish(q, rest, origin, onlyAdult), failed: false } : { results: [], failed: !answered };
+}
+
+function finish(q, results, origin, onlyAdult) {
+  return sortResults(q, results, origin, onlyAdult).slice(0, 10)
+    // 18+: sin imagen, y sin enlaces a sitios de lectura (solo la ficha de AniList / MangaUpdates)
+    .map((x) => (x.adult ? { ...x, image: null, link: /anilist\.co|mangaupdates\.com/i.test(x.link || '') ? x.link : null } : x))
+    .map((x) => (x.english && keyOf(x.english) === keyOf(x.title) ? { ...x, english: '' } : x));
 }
 
 /** Prueba rápida al arrancar: deja en el registro qué fuentes responden desde el servidor. */
@@ -188,4 +213,4 @@ async function selfTest({ fetchImpl = fetch } = {}) {
   console.log(`[catalog] fuentes de manga: ${report.join(' · ')}`);
 }
 
-module.exports = { selfTest, search, merge, isSafe, forbiddenQuery, sortResults, simpler, SOURCES };
+module.exports = { selfTest, search, merge, isSafe, forbiddenQuery, sortResults, simpler, cleanQuery, SOURCES };
