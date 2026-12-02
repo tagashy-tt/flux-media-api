@@ -940,6 +940,14 @@ async function extractHandler(req, res) {
         return res.json(await extractInstagram(url, cookies));
       }
 
+      // TikTok: posts de fotos y live photos (cada foto con su clip). Si es un video normal sigue el flujo de siempre.
+      if (/(^|\.)tiktok\.com$/i.test(new URL(url).hostname)) {
+        try {
+          const post = await require('./tiktokPost').extract(url, { runGalleryDl });
+          if (post) { console.log(`[extract] tiktok OK via ${post.extractor}: ${post.photo_count} fotos, ${post.video_count} clips`); return res.json(post); }
+        } catch (error) { console.warn('[extract] tiktok fotos:', error.message.slice(0, 200)); }
+      }
+
       let info;
       const errors = [];
 
