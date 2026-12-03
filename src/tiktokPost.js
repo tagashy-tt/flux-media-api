@@ -112,6 +112,10 @@ async function extract(url, { runGalleryDl } = {}) {
   const errors = [];
   try { return await fromPage(url); } catch (e) { errors.push(`página: ${e.message}`); }
   if (runGalleryDl) { try { return await fromGalleryDl(url, runGalleryDl); } catch (e) { errors.push(`gallery-dl: ${String(e.message).slice(0, 160)}`); } }
+  try { // servicios externos (tikwm, tiklydown…): al menos las fotos fijas
+    const r = await require('./tiktokApis').resolve(url);
+    if (r.images.length) return result(url, r.images.map((u, i) => ({ index: i + 1, photo: u, video: null })), `api:${r.via}`, { desc: r.meta.title, author: { uniqueId: r.meta.author }, id: r.meta.id });
+  } catch (e) { errors.push(`apis: ${String(e.message).slice(0, 120)}`); }
   console.log(`[tiktok-post] sin datos de fotos (${errors.join(' | ')})`);
   return null; // que siga el flujo normal (yt-dlp)
 }

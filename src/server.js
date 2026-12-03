@@ -94,7 +94,9 @@ function parseAllowedUrl(raw) {
   ];
 
   if (!allowed.some(d => host === d || host.endsWith('.' + d))) {
-    throw new Error('Unsupported platform domain');
+    // Cualquier otra página (videos que se ven en Chrome). GENERIC_DOWNLOADS=off la limita a la lista de arriba.
+    // La comprobación de que la dirección sea pública (sin redes internas) es assertPublicUrl, en cada petición.
+    if (/^(off|false|0)$/i.test(String(process.env.GENERIC_DOWNLOADS || ''))) throw new Error('Unsupported platform domain');
   }
 
   return u.toString();
@@ -105,6 +107,7 @@ function platformFor(url) {
 
   if (/(^|\.)((youtube\.com)|(youtu\.be))$/.test(h)) return 'youtube';
   if (/(^|\.)((instagram\.com)|(instagr\.am))$/.test(h)) return 'instagram';
+  if (/(^|\.)tiktok\.com$/.test(h)) return 'tiktok';
   return 'other';
 }
 
@@ -620,9 +623,9 @@ async function cobaltItems(url) {
   throw new Error(errors.join(' | '));
 }
 
-async function saveMedia(mediaUrl, output, signal, headers = {}) {
+async function saveMedia(mediaUrl, output, signal, headers = {}, allowHttp = false) {
   const parsed = new URL(mediaUrl);
-  if (parsed.protocol !== 'https:') {
+  if (parsed.protocol !== 'https:' && !(allowHttp && parsed.protocol === 'http:')) {
     throw new Error('Media URL is not HTTPS');
   }
 
@@ -806,7 +809,7 @@ function videoFormatArgs(height, maxMB) {
   return [...sort, '-f', choices.join('/')];
 }
 
-async function downloadWithYtDlp(url, platform, type, quality, id, cookies, maxMB) {
+async function downloadWithYtDlp(url, platform, type, quality, id, cookies, maxMB, referer = '') {
   const template = path.join(TEMP, `${id}.%(ext)s`);
   const height = Number(quality) >= 144 && Number(quality) <= 4320 && Number(quality) !== 192
     ? Number(quality) : 1080;
@@ -818,7 +821,8 @@ async function downloadWithYtDlp(url, platform, type, quality, id, cookies, maxM
     '--retries', '2',
     '--fragment-retries', '2',
     '-o', template,
-    '--max-filesize', `${MAX_MB}M`
+    '--max-filesize', `${MAX_MB}M`,
+    ...(referer ? ['--referer', referer] : [])
   ];
 
   if (type === 'audio') {
@@ -855,10 +859,82 @@ async function downloadWithYtDlp(url, platform, type, quality, id, cookies, maxM
   throw new Error(errors.join(' | ') || 'yt-dlp timed out');
 }
 
+
+const KNOWN_HOSTS = ['youtube.com', 'youtu.be', 'instagram.com', 'instagr.am', 'facebook.com', 'fb.watch', 'tiktok.com', 'x.com', 'twitter.com', 'reddit.com', 'redd.it', 'vimeo.com', 'soundcloud.com'];
+function isKnownHost(url) {
+  const h = new URL(url).hostname.toLowerCase().replace(/^www\./, '');
+  return KNOWN_HOSTS.some(d => h === d || h.endsWith('.' + d));
+}
+
+// TikTok por servicios externos (tikwm → tikwm-alt → tiklydown → TIKTOK_APIS): primer enlace que baje un archivo real.
+async function downloadTikTokApis(url, type, id) {
+  const r = await require('./tiktokApis').resolve(url);
+  const links = type === 'audio' ? [r.music].filter(Boolean) : r.video;
+  if (!links.length) throw new Error(`${r.via} did not return a ${type} link`);
+  const ext = type === 'audio' ? 'mp3' : 'mp4';
+  const output = path.join(TEMP, `${id}.${ext}`);
+  const errors = [];
+  for (const link of links.slice(0, 3)) {
+    try { await saveMedia(link, output, AbortSignal.timeout(Math.min(TIMEOUT_MS, 120000)), { Referer: 'https://www.tiktok.com/' }); return output; }
+    catch (e) { errors.push(e.message.slice(0, 80)); }
+  }
+  throw new Error(`${r.via}: ${errors.join(' | ')}`);
+}
+
+// Audio de un archivo de video ya descargado (mp3).
+async function toMp3(file, id) {
+  const out = path.join(TEMP, `${id}.mp3`);
+  await runCommand('ffmpeg', ['-y', '-hide_banner', '-loglevel', 'error', '-i', file, '-vn', '-c:a', 'libmp3lame', '-b:a', '192k', out], 120000);
+  fs.rmSync(file, { force: true });
+  return out;
+}
+
+// Videos de páginas cualquiera. direct=true: solo si la dirección ya ES un archivo/lista (.mp4, .m3u8…); false: lee la página.
+async function downloadWebMedia(url, type, id, referer, direct) {
+  const web = require('./webMedia');
+  await web.assertPublicUrl(url);
+  let candidates;
+  if (direct) {
+    if (!web.MEDIA_EXT.test(new URL(url).pathname + new URL(url).search)) throw new Error('Not a direct media link');
+    candidates = [{ url, kind: web.kindOf(url) }];
+  } else {
+    const page = await web.scrape(url, { referer });
+    if (!page.candidates.length) throw new Error('The page shows no video');
+    candidates = page.candidates.filter(c => type === 'audio' ? true : c.kind !== 'audio');
+    referer = referer || page.url;
+  }
+  const errors = [];
+  for (const c of candidates.slice(0, 5)) {
+    try {
+      await web.assertPublicUrl(c.url);
+      const base = path.join(TEMP, `${id}.web`);
+      let file;
+      if (c.kind === 'hls' || c.kind === 'dash') {
+        await runYtDlp([...commonArgs('other'), '--no-part', '--restrict-filenames', '--max-filesize', `${MAX_MB}M`, '--merge-output-format', 'mp4',
+          '--add-header', `Referer:${referer || url}`, '-o', `${base}.%(ext)s`, c.url], Math.max(15000, TIMEOUT_MS));
+        file = fs.readdirSync(TEMP).filter(n => n.startsWith(`${id}.web.`)).map(n => path.join(TEMP, n))[0];
+        if (!file) throw new Error('yt-dlp produced no file');
+      } else {
+        file = `${base}.${(c.url.split('?')[0].split('.').pop() || 'mp4').toLowerCase().slice(0, 4)}`;
+        await saveMedia(c.url, file, AbortSignal.timeout(Math.min(TIMEOUT_MS, 180000)), referer ? { Referer: referer } : {}, true);
+      }
+      const final = path.join(TEMP, `${id}.${type === 'audio' ? 'mp3' : 'mp4'}`);
+      if (type === 'audio') return await toMp3(file, id);
+      if (path.extname(file).toLowerCase() === '.mp4') { if (file !== final) fs.renameSync(file, final); return final; }
+      // webm/mkv/mov → mp4 (sin recomprimir si se puede)
+      await runCommand('ffmpeg', ['-y', '-hide_banner', '-loglevel', 'error', '-i', file, '-c', 'copy', '-movflags', '+faststart', final], 180000)
+        .catch(() => runCommand('ffmpeg', ['-y', '-hide_banner', '-loglevel', 'error', '-i', file, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-c:a', 'aac', '-movflags', '+faststart', final], 600000));
+      fs.rmSync(file, { force: true });
+      return final;
+    } catch (e) { errors.push(e.message.slice(0, 100)); }
+  }
+  throw new Error(errors.join(' | ') || 'No media found');
+}
+
 // Every engine is a backup for the previous one.
-async function downloadMedia(url, platform, type, quality, id, cookies, maxMB) {
+async function downloadMedia(url, platform, type, quality, id, cookies, maxMB, referer = '') {
   const engines = [
-    ['yt-dlp', () => downloadWithYtDlp(url, platform, type, quality, id, cookies, maxMB)]
+    ['yt-dlp', () => downloadWithYtDlp(url, platform, type, quality, id, cookies, maxMB, referer)]
   ];
 
   if (platform === 'instagram') {
@@ -876,6 +952,16 @@ async function downloadMedia(url, platform, type, quality, id, cookies, maxMB) {
     }
     engines.push(['instagram-embed', async () =>
       downloadInstagramItems(await instagramEmbedItems(url), type, id)]);
+  } else if (platform === 'tiktok') {
+    // TikTok: si yt-dlp falla, los servicios externos (tikwm y compañía), luego Cobalt.
+    engines.push(
+      ['tiktok-apis', () => downloadTikTokApis(url, type, id)],
+      ['cobalt', () => downloadWithCobalt(url, type, quality, id)]
+    );
+  } else if (platform === 'other' && !isKnownHost(url)) {
+    // Página cualquiera: archivo directo, o el video que muestra la página (<video>, og:video, HLS…).
+    engines.unshift(['web-direct', () => downloadWebMedia(url, type, id, referer, true)]);
+    engines.push(['web-page', () => downloadWebMedia(url, type, id, referer, false)]);
   } else {
     engines.push(['cobalt', () => downloadWithCobalt(url, type, quality, id)]);
   }
@@ -913,7 +999,9 @@ app.get('/api/v1/health', (_req, res) => res.json({
 }));
 
 app.get('/api/v1/capabilities', auth, (_req, res) => res.json({
-  platforms: ['youtube', 'instagram', 'tiktok', 'facebook', 'x', 'reddit', 'vimeo', 'soundcloud'],
+  platforms: ['youtube', 'instagram', 'tiktok', 'facebook', 'x', 'reddit', 'vimeo', 'soundcloud', 'any-web-page'],
+  tiktok: ['video', 'photos', 'live-photos', 'fallbacks: yt-dlp → tikwm → tikwm-alt → tiklydown → TIKTOK_APIS → cobalt'],
+  web: ['direct files', 'video/source/og:video tags', 'HLS/DASH', 'referer param', 'blocks private/internal addresses'],
   operations: ['extract', 'download', 'search', 'identify'],
   youtube: ['mp3', 'video', 'shorts'],
   instagram: ['photos-album-metadata', 'separate-videos'],
@@ -931,7 +1019,9 @@ async function extractHandler(req, res) {
 
   try {
     const url = parseAllowedUrl(req.query.url);
+    await require('./webMedia').assertPublicUrl(url);
     const platform = platformFor(url);
+    const referer = String(req.query.referer || '').slice(0, 500);
 
     await withSlot(async () => {
       cookies = cookieFile(platform);
@@ -987,6 +1077,28 @@ async function extractHandler(req, res) {
         } catch {}
       }
 
+      // TikTok: si yt-dlp falla, los servicios externos dan al menos título, autor y miniatura.
+      if (!info && platform === 'tiktok') {
+        try {
+          const r = await require('./tiktokApis').resolve(url);
+          return res.json({ id: r.meta.id || null, title: r.meta.title || null, uploader: r.meta.author || null, duration: r.meta.duration || null, webpage_url: url, thumbnail: r.meta.cover || r.images[0] || null,
+            ext: 'mp4', platform, media_type: r.images.length && !r.video.length ? 'photo' : 'video', extractor: r.via, photos: r.images.map((u, i) => ({ index: i + 1, url: u })), photo_count: r.images.length });
+        } catch (error) { errors.push(`tiktok-apis: ${error.message.slice(0, 200)}`); }
+      }
+
+      // Página cualquiera: lo que muestre la página (como Chrome).
+      if (!info && platform === 'other' && !isKnownHost(url)) {
+        try {
+          const page = await require('./webMedia').scrape(url, { referer });
+          if (page.candidates.length) {
+            const videos = page.candidates.filter(c => c.kind !== 'audio').map((c, i) => ({ index: i + 1, url: c.url, kind: c.kind, source: c.source }));
+            return res.json({ id: null, title: page.title, uploader: null, duration: null, webpage_url: page.url, thumbnail: page.thumbnail, ext: null, platform: 'web',
+              media_type: videos.length ? 'video' : 'audio', extractor: 'web-page', video_count: videos.length, videos, audios: page.candidates.filter(c => c.kind === 'audio').map((c, i) => ({ index: i + 1, url: c.url })) });
+          }
+          errors.push('web-page: no video found on the page');
+        } catch (error) { errors.push(`web-page: ${error.message.slice(0, 200)}`); }
+      }
+
       if (!info) {
         throw new Error(`Extraction failed. ${errors.join(' | ')}`);
       }
@@ -1025,7 +1137,9 @@ async function downloadHandler(req, res) {
 
   try {
     const url = parseAllowedUrl(req.query.url || req.body?.url);
+    await require('./webMedia').assertPublicUrl(url);
     const platform = platformFor(url);
+    const referer = String(req.query.referer || req.body?.referer || '').slice(0, 500);
 
     let type = String(req.query.type || req.body?.type || 'video').toLowerCase();
     if (type === 'mp3') type = 'audio';
@@ -1045,7 +1159,7 @@ async function downloadHandler(req, res) {
     await withSlot(async () => {
       cookies = cookieFile(platform);
 
-      const result = await downloadMedia(url, platform, type, quality, id, cookies, maxMB);
+      const result = await downloadMedia(url, platform, type, quality, id, cookies, maxMB, referer);
       output = result.output;
 
       const stat = fs.statSync(output);
