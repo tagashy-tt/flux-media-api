@@ -45,7 +45,11 @@ function parseTikwm(j, host) {
   const video = [abs(d.hdplay, host), abs(d.play, host)].filter(isHttp);
   const images = (Array.isArray(d.images) ? d.images : []).map((x) => (typeof x === 'string' ? x : x?.url)).filter(isHttp);
   if (!video.length && !images.length) throw new Error('sin enlaces');
-  return { video: [...new Set(video)], images, music: isHttp(abs(d.music, host)) ? abs(d.music, host) : (d.music_info?.play || null), meta: { title: d.title || null, author: d.author?.unique_id || null, duration: Number(d.duration) || null, cover: d.cover || null, id: d.id || null } };
+  const pick = (v) => { if (typeof v === 'string') return isHttp(abs(v, host)) ? abs(v, host) : null; if (Array.isArray(v)) return v.map(pick).find(Boolean) || null; if (v && typeof v === 'object') for (const x of Object.values(v)) { const u = pick(x); if (u) return u; } return null; };
+  // `live_images`: un clip por foto (misma posición que `images`; vacío si la foto es normal) = live photos
+  const live = Array.isArray(d.live_images) ? d.live_images.map(pick) : [];
+  while (live.length < images.length) live.push(null);
+  return { video: [...new Set(video)], images, live: live.slice(0, images.length), music: isHttp(abs(d.music, host)) ? abs(d.music, host) : (d.music_info?.play || null), meta: { title: d.title || null, author: d.author?.unique_id || null, duration: Number(d.duration) || null, cover: d.cover || null, id: d.id || null } };
 }
 
 async function getJson(url, ms = 15_000) {

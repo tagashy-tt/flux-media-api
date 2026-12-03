@@ -108,14 +108,22 @@ async function fromGalleryDl(url, runGalleryDl) {
 }
 
 /** → resultado de /extract o null si no es un post de fotos. Lanza solo si ningún método pudo leer el post. */
+async function fromApis(url) {
+  const r = await require('./tiktokApis').resolve(url);
+  if (!r.images.length) return null;
+  const live = Array.isArray(r.live) ? r.live : [];
+  return result(url, r.images.map((u, i) => ({ index: i + 1, photo: u, video: live[i] || null })), `api:${r.via}`, { desc: r.meta.title, author: { uniqueId: r.meta.author }, id: r.meta.id });
+}
+
 async function extract(url, { runGalleryDl } = {}) {
   const errors = [];
-  try { return await fromPage(url); } catch (e) { errors.push(`página: ${e.message}`); }
+  let page = null;
+  try { page = await fromPage(url); } catch (e) { errors.push(`página: ${e.message}`); }
+  if (page?.video_count) return page;
+  // tikwm entrega los clips de las live photos en `live_images`: se pide aunque la página haya dado las fotos
+  try { const api = await fromApis(url); if (api?.video_count) return api; if (!page && api) { page = api; } } catch (e) { errors.push(`apis: ${String(e.message).slice(0, 120)}`); }
+  if (page) return page;
   if (runGalleryDl) { try { return await fromGalleryDl(url, runGalleryDl); } catch (e) { errors.push(`gallery-dl: ${String(e.message).slice(0, 160)}`); } }
-  try { // servicios externos (tikwm, tiklydown…): al menos las fotos fijas
-    const r = await require('./tiktokApis').resolve(url);
-    if (r.images.length) return result(url, r.images.map((u, i) => ({ index: i + 1, photo: u, video: null })), `api:${r.via}`, { desc: r.meta.title, author: { uniqueId: r.meta.author }, id: r.meta.id });
-  } catch (e) { errors.push(`apis: ${String(e.message).slice(0, 120)}`); }
   console.log(`[tiktok-post] sin datos de fotos (${errors.join(' | ')})`);
   return null; // que siga el flujo normal (yt-dlp)
 }
