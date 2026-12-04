@@ -12,6 +12,25 @@ const { execFile } = require('child_process');
 const { promisify } = require('util');
 const execP = promisify(execFile);
 
+// El ffmpeg que usa el bot (FFMPEG_BIN, ffmpeg-static o el del sistema). No se necesita ffprobe: las medidas salen de la salida de ffmpeg.
+let FFMPEG = process.env.FFMPEG_BIN || 'ffmpeg';
+if (!process.env.FFMPEG_BIN) { try { const st = require('ffmpeg-static'); if (st) FFMPEG = st; } catch { /* del sistema */ } }
+
+/** Ancho y alto reales (con rotación) del primer video del archivo. */
+async function dims(file) {
+  let text = '';
+  try { await execP(FFMPEG, ['-hide_banner', '-i', file], { timeout: 20_000, maxBuffer: 1 << 20 }); }
+  catch (e) { text = `${e.stderr || ''}${e.message || ''}`; } // ffmpeg -i sin salida sale con error, pero imprime los datos
+  const line = text.split('\n').find((l) => /Stream #\d+:\d+.*: Video:/.test(l));
+  if (!line) throw new Error('That file has no video');
+  const m = line.replace(/\[[^\]]*\]/g, '').replace(/(?<![0-9a-z])0x[0-9a-f]+/gi, '').match(/[ ,](\d{2,5})x(\d{2,5})(?=[ ,\[])/);
+  if (!m) throw new Error('Could not read the video size');
+  let [iw, ih] = [+m[1], +m[2]];
+  const rot = Math.abs(Number((text.match(/rotat(?:e|ion)(?: of|\s*:)\s*(-?\d+(?:\.\d+)?)/) || [])[1] || 0)) % 360;
+  if (Math.round(rot) === 90 || Math.round(rot) === 270) [iw, ih] = [ih, iw];
+  return { iw, ih };
+}
+
 const NAMED = {
   vertical: [9, 16], story: [9, 16], reel: [9, 16], reels: [9, 16], tiktok: [9, 16], short: [9, 16], shorts: [9, 16], portrait: [4, 5],
   square: [1, 1], cuadrado: [1, 1], horizontal: [16, 9], wide: [16, 9], landscape: [16, 9], youtube: [16, 9], tv: [4, 3], cinema: [21, 9], cine: [21, 9],
@@ -61,14 +80,11 @@ async function convert(buffer, spec) {
   try {
     const inP = path.join(dir, 'in'); const outP = path.join(dir, 'out.mp4');
     await fs.promises.writeFile(inP, buffer);
-    const probe = JSON.parse((await execP('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height:stream_tags=rotate:stream_side_data=rotation', '-of', 'json', inP], { timeout: 20_000 })).stdout || '{}');
-    const s = probe.streams?.[0]; if (!s?.width) throw new Error('That file has no video');
-    const rot = Math.abs(Number(s.tags?.rotate ?? s.side_data_list?.find?.((x) => x.rotation != null)?.rotation ?? 0)) % 360;
-    const [iw, ih] = rot === 90 || rot === 270 ? [s.height, s.width] : [s.width, s.height];
+    const { iw, ih } = await dims(inP);
     const { vf } = plan(iw, ih, spec);
     const args = ['-loglevel', 'error', '-y', '-i', inP, '-filter_complex', `[0:v]${vf}[o]`, '-map', '[o]'];
     args.push('-map', '0:a?', '-c:v', 'libx264', '-preset', process.env.ASPECT_PRESET || 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', outP);
-    await execP('ffmpeg', args, { timeout: 240_000, maxBuffer: 1 << 20 });
+    await execP(FFMPEG, ['-hide_banner', ...args], { timeout: 240_000, maxBuffer: 1 << 20 });
     return await fs.promises.readFile(outP);
   } finally { fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {}); }
 }
