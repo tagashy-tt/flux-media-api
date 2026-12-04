@@ -70,6 +70,18 @@ function auth(req, res, next) {
   }
 
   req.clientName = match.name;
+  // Tope de peticiones por cliente y minuto (API_RATE_PER_MIN, 240 por defecto; 0 = sin tope): protege al servidor de avalanchas.
+  const cap = process.env.API_RATE_PER_MIN === undefined ? 240 : Number(process.env.API_RATE_PER_MIN);
+  if (cap > 0) {
+    const now = Date.now();
+    const b = (auth.buckets ||= new Map()).get(match.name) || { t: now, n: 0 };
+    if (now - b.t >= 60_000) { b.t = now; b.n = 0; }
+    b.n++; auth.buckets.set(match.name, b);
+    if (b.n > cap) {
+      res.set('Retry-After', String(Math.max(1, Math.ceil((60_000 - (now - b.t)) / 1000))));
+      return res.status(429).json({ ok: false, error: 'Too many requests, slow down' });
+    }
+  }
   next();
 }
 
