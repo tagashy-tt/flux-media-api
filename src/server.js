@@ -1229,6 +1229,7 @@ app.get('/api/instagram/download', auth, downloadHandler);
 
 search.register(app, auth);
 require('./musicId').register(app, auth);
+require('./aspect').register(app, auth);
 
 app.use((err, _req, res, _next) => {
   console.error('[api] request error:', err.message);
