@@ -5,6 +5,6 @@
   "description": "Private media extraction API for Flux Bot and TAY WhatsApp Bot",
   "main": "src/server.js",
   "scripts": {"start": "node src/server.js", "dev": "node --watch src/server.js"},
-  "engines": {"node": ">=22"},
+  "engines": {"node": ">=24"},
   "dependencies": {"express": "^4.21.2", "node-shazam": "^1.2.7"}
 }
