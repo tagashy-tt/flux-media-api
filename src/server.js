@@ -544,15 +544,28 @@ function instagramMethods(url, cookies) {
   ];
 }
 
+// Caché de resultados (10 min) y "disyuntor": un método de sesión que dio 401 se salta 30 min (no pierde ~0,5 s por cada intento inútil).
+const igCache = new Map();
+const igBad = new Map();
+const igKey = (url) => (String(url).match(/\/(?:p|reel|reels|tv)\/([A-Za-z0-9_-]+)/i) || [])[1] || null;
+
 async function extractInstagram(url, cookies) {
   const errors = [];
+  const key = igKey(url);
+  const hit = key && igCache.get(key);
+  if (hit && Date.now() - hit.t < 10 * 60_000) { console.log('[extract] instagram OK via caché'); return hit.r; }
 
   for (const [name, run] of instagramMethods(url, cookies)) {
+    if ((igBad.get(name) || 0) > Date.now()) continue;
+    const t0 = Date.now();
     try {
       const items = await run();
-      console.log(`[extract] instagram OK via ${name}`);
-      return instagramResult(url, items, name.replace(/-session$/, ''), items.meta);
+      console.log(`[extract] instagram OK via ${name} (${Date.now() - t0} ms)`);
+      const r = instagramResult(url, items, name.replace(/-session$/, ''), items.meta);
+      if (key) { igCache.set(key, { t: Date.now(), r }); if (igCache.size > 200) igCache.delete(igCache.keys().next().value); }
+      return r;
     } catch (error) {
+      if (/-session$/.test(name) && /401|login|unauthorized/i.test(error.message)) igBad.set(name, Date.now() + 30 * 60_000);
       errors.push(`${name}: ${error.message.slice(0, 220)}`);
     }
   }
