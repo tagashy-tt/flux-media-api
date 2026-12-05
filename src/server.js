@@ -533,13 +533,13 @@ async function ytDlpInstagramItems(url, cookies) {
 // Methods without a login go first: using the account from a server is what gets its session closed.
 function instagramMethods(url, cookies) {
   return [
+    ['flux-ig', () => require('./igFast').extract(url, cookies)],
     ['yt-dlp', () => ytDlpInstagramItems(url, null)],
     ['gallery-dl', () => galleryDlItems(url, null)],
     ...(cookies ? [
       ['gallery-dl-session', () => galleryDlItems(url, cookies)],
       ['yt-dlp-session', () => ytDlpInstagramItems(url, cookies)]
     ] : []),
-    ['cobalt', () => cobaltItems(url)],
     ['instagram-embed', () => instagramEmbedItems(url)]
   ];
 }
@@ -565,7 +565,7 @@ async function extractInstagram(url, cookies) {
       if (key) { igCache.set(key, { t: Date.now(), r }); if (igCache.size > 200) igCache.delete(igCache.keys().next().value); }
       return r;
     } catch (error) {
-      if (/-session$/.test(name) && /401|login|unauthorized/i.test(error.message)) igBad.set(name, Date.now() + 30 * 60_000);
+      if ((/-session$/.test(name) || name === 'flux-ig') && /401|login|unauthorized/i.test(error.message)) igBad.set(name, Date.now() + 30 * 60_000);
       errors.push(`${name}: ${error.message.slice(0, 220)}`);
     }
   }

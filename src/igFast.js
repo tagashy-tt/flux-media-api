@@ -1,0 +1,105 @@
+'use strict';
+/**
+ * igFast.js — extractor propio de Instagram (sin yt-dlp ni gallery-dl).
+ *   1. Con sesión (cookies): API interna /api/v1/media/{id}/info/ (la misma que usa la app): video HD, fotos, álbumes, reels.
+ *   2. Sin sesión: consulta GraphQL pública (xdt_shortcode_media) — puede fallar si Instagram rota el doc_id (IG_DOC_ID).
+ * Si ambas fallan, el servidor sigue con yt-dlp / gallery-dl como respaldo. Caché de 10 min en server.js.
+ */
+const fs = require('fs');
+
+const APP_ID = '936619743392459';
+const UA_APP = process.env.IG_APP_UA || 'Instagram 361.0.0.35.82 Android (33/13; 420dpi; 1080x2400; samsung; SM-S918B; dm3q; qcom; en_US; 674675155)';
+const UA_WEB = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+const DOC_ID = process.env.IG_DOC_ID || '8845758582119845';
+const ALPHA = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+
+function shortcodeOf(url) {
+  return (new URL(url).pathname.match(/\/(?:p|reel|reels|tv)\/([A-Za-z0-9_-]+)/i) || [])[1] || null;
+}
+function mediaId(code) {
+  let id = 0n;
+  for (const ch of code.slice(0, 11)) { const i = ALPHA.indexOf(ch); if (i < 0) throw new Error('shortcode inválido'); id = id * 64n + BigInt(i); }
+  return id.toString();
+}
+/** cookies.txt (Netscape) → cabecera Cookie + csrftoken. */
+function cookieHeader(file) {
+  const out = []; let csrf = '';
+  for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+    const f = line.replace(/^#HttpOnly_/, '').split('\t');
+    if (f.length < 7 || line.startsWith('#') && !line.startsWith('#HttpOnly_')) continue;
+    if (!/instagram\.com$/i.test(f[0])) continue;
+    out.push(`${f[5]}=${f[6].trim()}`); if (f[5] === 'csrftoken') csrf = f[6].trim();
+  }
+  if (!out.some(c => c.startsWith('sessionid='))) throw new Error('cookies sin sessionid');
+  return { cookie: out.join('; '), csrf };
+}
+
+const best = (arr) => (arr || []).filter(x => x?.url).sort((a, b) => (b.width * b.height || 0) - (a.width * a.height || 0))[0];
+function ext(u) { return (new URL(u).pathname.match(/\.([a-z0-9]{2,4})$/i) || [])[1]?.toLowerCase() || null; }
+
+/** Un nodo (API interna o GraphQL) → lista de {kind,url,width,height,duration}. */
+function itemsFrom(node) {
+  const out = [];
+  const one = (n) => {
+    const v = n.video_versions ? best(n.video_versions)?.url : (n.is_video ? n.video_url : null);
+    if (v) {
+      out.push({ kind: 'video', url: v, ext: ext(v) || 'mp4', width: n.original_width || n.dimensions?.width, height: n.original_height || n.dimensions?.height, duration: n.video_duration || undefined, thumbnail: best(n.image_versions2?.candidates)?.url || n.display_url });
+      return;
+    }
+    const p = best(n.image_versions2?.candidates)?.url || n.display_url;
+    if (p) out.push({ kind: 'photo', url: p, ext: ext(p) || 'jpg', width: n.original_width || n.dimensions?.width, height: n.original_height || n.dimensions?.height });
+  };
+  const kids = node.carousel_media || node.edge_sidecar_to_children?.edges?.map(e => e.node);
+  if (kids?.length) kids.forEach(one); else one(node);
+  return out;
+}
+function metaOf(node) {
+  const cap = node.caption?.text || node.edge_media_to_caption?.edges?.[0]?.node?.text || null;
+  return { title: cap ? cap.slice(0, 200) : null, uploader: node.user?.username || node.owner?.username || null, description: cap };
+}
+
+async function viaApp(code, ck) {
+  const id = mediaId(code);
+  const r = await fetch(`https://i.instagram.com/api/v1/media/${id}/info/`, {
+    headers: { 'User-Agent': UA_APP, 'X-IG-App-ID': APP_ID, 'X-CSRFToken': ck.csrf, Cookie: ck.cookie, 'Accept-Language': 'en-US', 'X-IG-Capabilities': '3brTvx0=' },
+    signal: AbortSignal.timeout(12000)
+  });
+  if (r.status === 401 || r.status === 403) throw new Error(`ig-api ${r.status} (sesión inválida o bloqueada)`);
+  if (!r.ok) throw new Error(`ig-api HTTP ${r.status}`);
+  const j = await r.json();
+  const node = j.items?.[0];
+  if (!node) throw new Error('ig-api sin items');
+  const items = itemsFrom(node);
+  if (!items.length) throw new Error('ig-api sin medios');
+  items.meta = metaOf(node);
+  return items;
+}
+
+async function viaGraphql(code) {
+  const body = new URLSearchParams({ variables: JSON.stringify({ shortcode: code, fetch_tagged_user_count: null, hoisted_comment_id: null, hoisted_reply_id: null }), doc_id: DOC_ID, lsd: 'AVqbxe3J_YA' });
+  const r = await fetch('https://www.instagram.com/graphql/query', {
+    method: 'POST', body,
+    headers: { 'User-Agent': UA_WEB, 'X-IG-App-ID': APP_ID, 'X-FB-LSD': 'AVqbxe3J_YA', 'Content-Type': 'application/x-www-form-urlencoded', 'Sec-Fetch-Site': 'same-origin', Referer: `https://www.instagram.com/p/${code}/` },
+    signal: AbortSignal.timeout(12000)
+  });
+  if (!r.ok) throw new Error(`ig-graphql HTTP ${r.status}`);
+  const j = await r.json();
+  const node = j.data?.xdt_shortcode_media;
+  if (!node) throw new Error('ig-graphql sin datos (¿doc_id rotado o bloqueado?)');
+  const items = itemsFrom(node);
+  if (!items.length) throw new Error('ig-graphql sin medios');
+  items.meta = metaOf(node);
+  return items;
+}
+
+/** Devuelve items (con .meta) o lanza. `cookies` = ruta del cookies.txt o null. */
+async function extract(url, cookies) {
+  const code = shortcodeOf(url);
+  if (!code) throw new Error('No es un enlace de publicación de Instagram');
+  const errs = [];
+  if (cookies) { try { return await viaApp(code, cookieHeader(cookies)); } catch (e) { errs.push(e.message); } }
+  try { return await viaGraphql(code); } catch (e) { errs.push(e.message); }
+  throw new Error(errs.join(' | '));
+}
+
+module.exports = { extract, shortcodeOf, mediaId, itemsFrom };
