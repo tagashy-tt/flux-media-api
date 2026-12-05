@@ -880,14 +880,16 @@ function isKnownHost(url) {
 
 // TikTok por servicios externos (tikwm → tikwm-alt → tiklydown → TIKTOK_APIS): primer enlace que baje un archivo real.
 async function downloadTikTokApis(url, type, id) {
-  const r = await require('./tiktokApis').resolve(url);
+  // 1.º el extractor propio (página directa + caché, ~0,5 s); si falla, los servicios externos.
+  let r;
+  try { r = await require('./tiktokFast').resolve(url); } catch (e) { console.warn('[tiktok-fast]', String(e.message).slice(0, 160)); r = await require('./tiktokApis').resolve(url); }
   const links = type === 'audio' ? [r.music].filter(Boolean) : r.video;
   if (!links.length) throw new Error(`${r.via} did not return a ${type} link`);
   const ext = type === 'audio' ? 'mp3' : 'mp4';
   const output = path.join(TEMP, `${id}.${ext}`);
   const errors = [];
   for (const link of links.slice(0, 3)) {
-    try { await saveMedia(link, output, AbortSignal.timeout(Math.min(TIMEOUT_MS, 120000)), { Referer: 'https://www.tiktok.com/' }); return output; }
+    try { await saveMedia(link, output, AbortSignal.timeout(Math.min(TIMEOUT_MS, 120000)), { Referer: 'https://www.tiktok.com/', ...(r.headers?.Cookie ? { Cookie: r.headers.Cookie } : {}) }); return output; }
     catch (e) { errors.push(e.message.slice(0, 80)); }
   }
   throw new Error(`${r.via}: ${errors.join(' | ')}`);
@@ -1012,7 +1014,7 @@ app.get('/api/v1/health', (_req, res) => res.json({
 
 app.get('/api/v1/capabilities', auth, (_req, res) => res.json({
   platforms: ['youtube', 'instagram', 'tiktok', 'facebook', 'x', 'reddit', 'vimeo', 'soundcloud', 'any-web-page'],
-  tiktok: ['video', 'photos', 'live-photos', 'fallbacks: yt-dlp → tikwm → tikwm-alt → tiklydown → TIKTOK_APIS → cobalt'],
+  tiktok: ['fast own extractor (/api/v1/tiktok/info, /download)', 'video', 'photos', 'live-photos', 'fallbacks: flux-tiktok → yt-dlp → tikwm → tikwm-alt → tiklydown → TIKTOK_APIS → cobalt'],
   web: ['direct files', 'video/source/og:video tags', 'HLS/DASH', 'referer param', 'blocks private/internal addresses'],
   operations: ['extract', 'download', 'search', 'identify'],
   youtube: ['mp3', 'video', 'shorts'],
@@ -1138,6 +1140,49 @@ async function extractHandler(req, res) {
     if (cookies) fs.rmSync(cookies, { force: true });
   }
 }
+
+
+// ─── TikTok rápido (extractor propio, src/tiktokFast.js) ─────────────────────
+// GET /api/v1/tiktok/info?url=…      → JSON con video sin marca, fotos, música, autor y estadísticas (y el enlace de descarga por este servidor)
+// GET /api/v1/tiktok/download?url=…&type=video|audio|image&index=1 → el archivo, en streaming (sin pasar por disco)
+const tiktokUrlOf = (req) => {
+  const url = String(req.query.url || '').trim();
+  if (!/^https?:\/\/([a-z0-9-]+\.)?tiktok\.com\//i.test(url)) { const e = new Error('Send a TikTok link in ?url='); e.status = 400; throw e; }
+  return url;
+};
+app.get('/api/v1/tiktok/info', auth, async (req, res) => {
+  const t0 = Date.now();
+  try {
+    const url = tiktokUrlOf(req);
+    const r = await require('./tiktokFast').resolve(url);
+    const { headers: _h, ...pub } = r;
+    res.json({ ok: true, ms: Date.now() - t0, ...pub, download: `/api/v1/tiktok/download?url=${encodeURIComponent(url)}` });
+  } catch (e) { res.status(e.status || 502).json({ ok: false, error: String(e.message).slice(0, 300), ms: Date.now() - t0 }); }
+});
+app.get('/api/v1/tiktok/download', auth, async (req, res) => {
+  try {
+    const url = tiktokUrlOf(req);
+    const type = String(req.query.type || 'video').toLowerCase();
+    const idx = Math.max(1, Number(req.query.index) || 1);
+    const r = await require('./tiktokFast').resolve(url);
+    const links = type === 'audio' ? [r.music].filter(Boolean) : type === 'image' ? [r.images[idx - 1]].filter(Boolean) : r.video;
+    if (!links.length) return res.status(404).json({ ok: false, error: `This post has no ${type}` });
+    let lastError = 'unknown';
+    for (const link of links.slice(0, 3)) {
+      try {
+        const up = await fetch(link, { redirect: 'follow', headers: { 'User-Agent': UA, ...r.headers }, signal: AbortSignal.timeout(Math.min(TIMEOUT_MS, 120000)) });
+        const ct = String(up.headers.get('content-type') || '');
+        if (!up.ok || !up.body || /text\/html|application\/json/i.test(ct)) { lastError = `HTTP ${up.status}`; continue; }
+        const ext = type === 'audio' ? 'mp3' : type === 'image' ? 'jpg' : 'mp4';
+        res.set({ 'Content-Type': ct || (type === 'audio' ? 'audio/mpeg' : type === 'image' ? 'image/jpeg' : 'video/mp4'), 'Content-Disposition': `inline; filename="tiktok-${r.id || 'post'}.${ext}"`, 'Cache-Control': 'private, max-age=300' });
+        const len = up.headers.get('content-length'); if (len) res.set('Content-Length', len);
+        return require('stream').Readable.fromWeb(up.body).on('error', () => res.destroy()).pipe(res);
+      } catch (e) { lastError = e.message; }
+    }
+    require('./tiktokFast').forget(url);
+    res.status(502).json({ ok: false, error: `Could not download: ${lastError}` });
+  } catch (e) { if (!res.headersSent) res.status(e.status || 502).json({ ok: false, error: String(e.message).slice(0, 300) }); }
+});
 
 app.get('/api/v1/extract', auth, extractHandler);
 app.get('/api/youtube/extract', auth, extractHandler);
