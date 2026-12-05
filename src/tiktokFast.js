@@ -13,7 +13,7 @@ const { itemFromHtml } = require('./tiktokPost');
 
 const UA = process.env.TIKTOK_UA || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 const TTL_MS = Number(process.env.TIKTOK_CACHE_SEC || 480) * 1000;
-const HEDGE_MS = Number(process.env.TIKTOK_HEDGE_MS || 900);
+const HEDGE_MS = Number(process.env.TIKTOK_HEDGE_MS || 2500); // la página tarda ~3 s desde Railway: el respaldo solo arranca si va claramente lenta (si falla, arranca al instante)
 const cache = new Map();    // id → { t, data }
 const inflight = new Map(); // id → Promise
 
@@ -77,13 +77,26 @@ function normalize(item, { cookie, url }) {
 }
 
 async function fromPage(id, url) {
+  const t0 = Date.now();
   const page = /\/@[^/]+\/(video|photo)\//.test(url) ? url.split('?')[0] : `https://www.tiktok.com/@_/video/${id}`;
   const res = await fetch(page, {
     headers: { 'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9', Accept: 'text/html,application/xhtml+xml', 'Accept-Encoding': 'gzip, deflate, br' },
     redirect: 'follow', signal: AbortSignal.timeout(8000),
   });
-  const html = await res.text();
+  const ttfb = Date.now() - t0;
+  // Se lee en streaming y se corta en cuanto llega el bloque de datos (no hace falta bajar toda la página).
+  let html = '';
+  if (res.body?.getReader) {
+    const reader = res.body.getReader(); const dec = new TextDecoder();
+    for (;;) {
+      const { done, value } = await reader.read(); if (done) break;
+      html += dec.decode(value, { stream: true });
+      const k = html.indexOf('__UNIVERSAL_DATA_FOR_REHYDRATION__');
+      if (k >= 0 && html.indexOf('</script>', k) >= 0) { reader.cancel().catch(() => {}); break; }
+    }
+  } else html = await res.text();
   const item = itemFromHtml(html);
+  console.log(`[tiktok-fast] página ${Date.now() - t0} ms (respuesta ${ttfb} ms, ${Math.round(html.length / 1024)} KB, HTTP ${res.status})${item ? '' : ' · sin datos'}`);
   if (!item) throw new Error(`la página no trae datos (HTTP ${res.status})`);
   const out = normalize(item, { cookie: cookieHeader(res), url: res.url || page });
   if (!out.video.length && !out.images.length) throw new Error('el post no trae enlaces de media');
@@ -107,7 +120,7 @@ async function race(id, url) {
   if (early === 'ok') return fast;
   const hedge = fromApis(url); // la página falló o va lenta: el respaldo corre en paralelo y gana el primero que responda
   hedge.catch(() => {});
-  try { return await Promise.any([fast, hedge]); } catch (e) { throw new Error((e.errors || [e]).map((x) => x.message).join(' | ')); }
+  try { const w = await Promise.any([fast, hedge]); console.log(`[tiktok-fast] ganó ${w.via} (${early === 'err' ? 'la página falló' : 'la página iba lenta'})`); return w; } catch (e) { throw new Error((e.errors || [e]).map((x) => x.message).join(' | ')); }
 }
 
 /** → { via, id, title, author, video[], images[], music, cover, stats, headers } (cacheado). */
