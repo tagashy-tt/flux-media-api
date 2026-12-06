@@ -130,7 +130,7 @@ async function scrape(url, opts = {}) {
       } catch { /* siguiente reproductor */ }
     }
   }
-  return { url: page.url, title: titleOf(page.html), thumbnail: thumbOf(page.html, page.url), candidates, iframes, mediaPage };
+  return { url: page.url, title: titleOf(page.html), thumbnail: thumbOf(page.html, page.url), candidates, iframes, mediaPage, status: page.status, blocked: page.status >= 400 || /cf-chl|challenge-platform|Just a moment|cf_chl_opt/i.test(page.html.slice(0, 20000)) };
 }
 
 module.exports = { assertPublicUrl, privateIp, findMediaUrls, unpackPacked, findIframes, scrape, fetchPage, kindOf, MEDIA_EXT, UA };

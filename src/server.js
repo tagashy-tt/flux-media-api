@@ -938,6 +938,7 @@ async function downloadWebMedia(url, type, id, referer, direct) {
         try { await web.assertPublicUrl(f); removeJobFiles(id); return await downloadWithYtDlp(f, 'other', type, 1080, id, null, MAX_MB, page.url); }
         catch (e) { errs.push(e.message.slice(0, 80)); }
       }
+      if (page.blocked) throw new Error(`The site blocks servers (HTTP ${page.status || '?'} / anti-bot challenge): it needs a real browser`);
       throw new Error(`The page shows no video${errs.length ? ` (iframes: ${errs.join(' / ')})` : ''}`);
     }
     candidates = page.candidates.filter(c => type === 'audio' ? true : c.kind !== 'audio');
