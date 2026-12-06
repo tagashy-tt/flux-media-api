@@ -37,13 +37,35 @@ function cookieHeader(file) {
 const best = (arr) => (arr || []).filter(x => x?.url).sort((a, b) => (b.width * b.height || 0) - (a.width * a.height || 0))[0];
 function ext(u) { return (new URL(u).pathname.match(/\.([a-z0-9]{2,4})$/i) || [])[1]?.toLowerCase() || null; }
 
+/** Manifiesto DASH de Instagram → mejor video (H.264) y mejor audio por separado: así se obtiene el 1080p original, que el mp4 progresivo (720p) no trae. */
+function parseDash(xml) {
+  if (!xml || typeof xml !== 'string') return null;
+  const dec = (u) => u.replace(/&amp;/g, '&').replace(/&#38;/g, '&').trim();
+  const reps = [];
+  for (const set of xml.matchAll(/<AdaptationSet\b([^>]*)>([\s\S]*?)<\/AdaptationSet>/gi)) {
+    const isAudio = /contentType="audio"|mimeType="audio/i.test(set[1]);
+    for (const r of set[2].matchAll(/<Representation\b([^>]*)>[\s\S]*?<BaseURL>([^<]+)<\/BaseURL>/gi)) {
+      const at = (k) => (r[1].match(new RegExp(`\\b${k}="([^"]*)"`, 'i')) || [])[1];
+      reps.push({ audio: isAudio, url: dec(r[2]), width: +at('width') || 0, height: +at('height') || 0, bw: +at('bandwidth') || 0, codecs: at('codecs') || '' });
+    }
+  }
+  const vids = reps.filter(r => !r.audio && r.url);
+  const h264 = vids.filter(r => /avc1|h264/i.test(r.codecs));
+  const pool = h264.length ? h264 : vids;
+  const video = pool.sort((a, b) => (b.height * b.width - a.height * a.width) || (b.bw - a.bw))[0];
+  const audio = reps.filter(r => r.audio && r.url).sort((a, b) => b.bw - a.bw)[0];
+  return video ? { video: video.url, audio: audio?.url || null, width: video.width, height: video.height } : null;
+}
+
 /** Un nodo (API interna o GraphQL) → lista de {kind,url,width,height,duration}. */
 function itemsFrom(node) {
   const out = [];
   const one = (n) => {
     const v = n.video_versions ? best(n.video_versions)?.url : (n.is_video ? n.video_url : null);
     if (v) {
-      out.push({ kind: 'video', url: v, ext: ext(v) || 'mp4', width: n.original_width || n.dimensions?.width, height: n.original_height || n.dimensions?.height, duration: n.video_duration || undefined, thumbnail: best(n.image_versions2?.candidates)?.url || n.display_url });
+      const dash = parseDash(n.video_dash_manifest);
+      const hq = dash && dash.audio && dash.height > (best(n.video_versions)?.height || 0) ? dash : null; // solo si mejora y trae audio
+      out.push({ kind: 'video', url: v, ext: ext(v) || 'mp4', width: hq?.width || n.original_width || n.dimensions?.width, height: hq?.height || n.original_height || n.dimensions?.height, duration: n.video_duration || undefined, thumbnail: best(n.image_versions2?.candidates)?.url || n.display_url, dash: hq || undefined });
       return;
     }
     const p = best(n.image_versions2?.candidates)?.url || n.display_url;
@@ -102,4 +124,4 @@ async function extract(url, cookies) {
   throw new Error(errs.join(' | '));
 }
 
-module.exports = { extract, shortcodeOf, mediaId, itemsFrom };
+module.exports = { extract, shortcodeOf, mediaId, itemsFrom, parseDash };

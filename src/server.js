@@ -783,9 +783,22 @@ async function downloadInstagramItems(items, type, id) {
   if (!video) throw new Error('The post has no video');
 
   const source = path.join(TEMP, `${id}.source.mp4`);
-  await saveMedia(video.url, source, AbortSignal.timeout(TIMEOUT_MS), {
-    Referer: 'https://www.instagram.com/'
-  });
+  const ref = { Referer: 'https://www.instagram.com/' };
+  let merged = false;
+  if (video.dash?.video && video.dash?.audio) {
+    // Calidad original (DASH, hasta 1080p): video y audio por separado y se unen sin recodificar. Si algo falla, se usa el mp4 de 720p.
+    const v = path.join(TEMP, `${id}.dashv.mp4`); const a = path.join(TEMP, `${id}.dasha.mp4`);
+    try {
+      await Promise.all([saveMedia(video.dash.video, v, AbortSignal.timeout(TIMEOUT_MS), ref), saveMedia(video.dash.audio, a, AbortSignal.timeout(TIMEOUT_MS), ref)]);
+      await runCommand('ffmpeg', ['-y', '-v', 'error', '-i', v, '-i', a, '-map', '0:v:0', '-map', '1:a:0', '-c', 'copy', '-movflags', '+faststart', source], TIMEOUT_MS);
+      merged = fs.existsSync(source) && fs.statSync(source).size > 10_000;
+      console.log(`[instagram] DASH ${video.dash.width}x${video.dash.height} unido ${merged ? 'OK' : 'vacío'}`);
+    } catch (e) { console.warn('[instagram] DASH falló, uso el mp4 progresivo:', String(e.message).slice(0, 160)); }
+    finally { fs.rmSync(v, { force: true }); fs.rmSync(a, { force: true }); }
+  }
+  if (!merged) {
+    await saveMedia(video.url, source, AbortSignal.timeout(TIMEOUT_MS), ref);
+  }
 
   const output = path.join(TEMP, `${id}.${type === 'audio' ? 'mp3' : 'mp4'}`);
 
