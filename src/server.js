@@ -190,9 +190,14 @@ function ytDlpAttempts(platform, cookies) {
     ];
   }
 
+  const generic = platform === 'other'
+    ? [{ name: 'impersonate', args: ['--extractor-args', 'generic:impersonate'] }, { name: 'impersonate chrome', args: ['--impersonate', 'chrome'] }]
+    : []; // páginas con desafío anti-bot de Cloudflare (403): yt-dlp se hace pasar por Chrome (curl-cffi)
+
   return [
     { name: cookies ? 'cookies' : 'default', args: ck },
-    ...(cookies ? [{ name: 'no cookies', args: [] }] : [])
+    ...(cookies ? [{ name: 'no cookies', args: [] }] : []),
+    ...generic
   ];
 }
 
@@ -1055,6 +1060,13 @@ async function extractHandler(req, res) {
 
       if (platform === 'instagram') {
         return res.json(await extractInstagram(url, cookies, { nocache: req.query.nocache === '1' }));
+      }
+
+      // Publicaciones de la pestaña Comunidad de YouTube (imágenes): cobalt/yt-dlp no las soportan.
+      if (platform === 'youtube' && require('./ytPost').isPost(url)) {
+        const post = await require('./ytPost').extract(url);
+        console.log(`[extract] youtube post OK: ${post.photo_count} imágenes`);
+        return res.json(post);
       }
 
       // TikTok: posts de fotos y live photos (cada foto con su clip). Si es un video normal sigue el flujo de siempre.
