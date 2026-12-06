@@ -73,6 +73,29 @@ function findMediaUrls(html, base) {
 const titleOf = (html) => { const m = html.match(/<meta[^>]+property=["']og:title["'][^>]*content=["']([^"']+)["']/i) || html.match(/<title[^>]*>([^<]{1,200})<\/title>/i); return m ? decode(m[1]).trim() : null; };
 const thumbOf = (html, base) => { const m = html.match(/<meta[^>]+property=["']og:image["'][^>]*content=["']([^"']+)["']/i); return m ? abs(m[1], base) : null; };
 
+/** Desempaqueta el JavaScript "packed" (eval(function(p,a,c,k,e,d)…)) que usan muchos reproductores incrustados para esconder el .m3u8/.mp4. */
+function unpackPacked(html) {
+  const out = [];
+  for (const m of String(html).matchAll(/eval\(function\(p,a,c,k,e,d\)\{.*?\}\('((?:[^'\\]|\\.)*)',\s*(\d+),\s*(\d+),\s*'((?:[^'\\]|\\.)*)'\.split\('\|'\)/gs)) {
+    try {
+      const a = +m[2]; let c = +m[3]; const k = m[4].split('|');
+      const p = m[1].replace(/\\'/g, "'").replace(/\\\\/g, '\\');
+      const e = (n) => (n < a ? '' : e(Math.floor(n / a))) + ((n %= a) > 35 ? String.fromCharCode(n + 29) : n.toString(36));
+      const d = {}; while (c--) d[e(c)] = k[c] || e(c);
+      out.push(p.replace(/\b\w+\b/g, (w) => d[w] || w));
+    } catch { /* paquete raro: se ignora */ }
+  }
+  return out.join('\n');
+}
+/** Reproductores incrustados de la página: <iframe src|data-src>. */
+function findIframes(html, base) {
+  const out = []; const seen = new Set();
+  for (const m of String(html).matchAll(/<iframe\b[^>]*?\b(?:data-lazy-src|data-src|src)=["']([^"']+)["']/gi)) {
+    const u = abs(m[1], base); if (u && !seen.has(u) && !/^(about:|javascript:)/i.test(m[1]) && !/(google|facebook|doubleclick|twitter)\.[a-z.]+\//i.test(u)) { seen.add(u); out.push(u); }
+  }
+  return out;
+}
+
 /** Baja la página siguiendo redirecciones a mano (cada salto se valida) → { html, url }. */
 async function fetchPage(url, { referer, maxRedirects = 5 } = {}) {
   let current = await assertPublicUrl(url);
@@ -89,11 +112,25 @@ async function fetchPage(url, { referer, maxRedirects = 5 } = {}) {
   throw new Error('Too many redirects');
 }
 
-/** → { url, title, thumbnail, candidates: [...] } (candidates vacío si la página no muestra ningún video). */
+/** → { url, title, thumbnail, candidates, iframes, mediaPage } (candidates vacío si la página no muestra ningún video).
+ *  Si la página no trae el video, entra en sus reproductores incrustados (iframes, hasta 2 niveles) y en el JS empaquetado. */
 async function scrape(url, opts = {}) {
   const page = await fetchPage(url, opts);
-  if (page.direct) return { url: page.url, title: null, thumbnail: null, candidates: [{ url: page.url, kind: /mpegurl/.test(page.type) ? 'hls' : /dash/.test(page.type) ? 'dash' : /^audio/.test(page.type) ? 'audio' : 'video', source: 'direct' }] };
-  return { url: page.url, title: titleOf(page.html), thumbnail: thumbOf(page.html, page.url), candidates: findMediaUrls(page.html, page.url) };
+  if (page.direct) return { url: page.url, title: null, thumbnail: null, iframes: [], mediaPage: page.url, candidates: [{ url: page.url, kind: /mpegurl/.test(page.type) ? 'hls' : /dash/.test(page.type) ? 'dash' : /^audio/.test(page.type) ? 'audio' : 'video', source: 'direct' }] };
+  const html = page.html + '\n' + unpackPacked(page.html);
+  let candidates = findMediaUrls(html, page.url);
+  const iframes = findIframes(html, page.url);
+  let mediaPage = page.url;
+  const depth = opts.depth || 0;
+  if (!candidates.length && depth < 2) {
+    for (const f of iframes.slice(0, 5)) {
+      try {
+        const sub = await scrape(f, { referer: page.url, depth: depth + 1 });
+        if (sub.candidates.length) { candidates = sub.candidates; mediaPage = sub.mediaPage || f; break; }
+      } catch { /* siguiente reproductor */ }
+    }
+  }
+  return { url: page.url, title: titleOf(page.html), thumbnail: thumbOf(page.html, page.url), candidates, iframes, mediaPage };
 }
 
-module.exports = { assertPublicUrl, privateIp, findMediaUrls, scrape, fetchPage, kindOf, MEDIA_EXT, UA };
+module.exports = { assertPublicUrl, privateIp, findMediaUrls, unpackPacked, findIframes, scrape, fetchPage, kindOf, MEDIA_EXT, UA };

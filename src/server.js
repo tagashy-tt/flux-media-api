@@ -931,9 +931,17 @@ async function downloadWebMedia(url, type, id, referer, direct) {
     candidates = [{ url, kind: web.kindOf(url) }];
   } else {
     const page = await web.scrape(url, { referer });
-    if (!page.candidates.length) throw new Error('The page shows no video');
+    if (!page.candidates.length) {
+      // Reproductores incrustados que yt-dlp sí conoce (streamwish, filemoon, doodstream…): se prueba con cada iframe y la página como referer.
+      const errs = [];
+      for (const f of (page.iframes || []).slice(0, 3)) {
+        try { await web.assertPublicUrl(f); removeJobFiles(id); return await downloadWithYtDlp(f, 'other', type, 1080, id, null, MAX_MB, page.url); }
+        catch (e) { errs.push(e.message.slice(0, 80)); }
+      }
+      throw new Error(`The page shows no video${errs.length ? ` (iframes: ${errs.join(' / ')})` : ''}`);
+    }
     candidates = page.candidates.filter(c => type === 'audio' ? true : c.kind !== 'audio');
-    referer = referer || page.url;
+    referer = referer || page.mediaPage || page.url;
   }
   const errors = [];
   for (const c of candidates.slice(0, 5)) {
