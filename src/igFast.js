@@ -64,6 +64,7 @@ function itemsFrom(node) {
     const v = n.video_versions ? best(n.video_versions)?.url : (n.is_video ? n.video_url : null);
     if (v) {
       const dash = parseDash(n.video_dash_manifest);
+      if (process.env.IG_DEBUG !== 'off') console.log(`[igFast] versiones=${(n.video_versions || []).map(x => x.width + 'x' + x.height).join(',') || '-'} · original=${n.original_width}x${n.original_height} · manifiesto=${n.video_dash_manifest ? n.video_dash_manifest.length + 'B' : 'no'} · dash=${dash ? dash.width + 'x' + dash.height + (dash.audio ? '+audio' : ' sin audio') : 'no'}`);
       const hq = dash && dash.audio && dash.height > (best(n.video_versions)?.height || 0) ? dash : null; // solo si mejora y trae audio
       out.push({ kind: 'video', url: v, ext: ext(v) || 'mp4', width: hq?.width || n.original_width || n.dimensions?.width, height: hq?.height || n.original_height || n.dimensions?.height, duration: n.video_duration || undefined, thumbnail: best(n.image_versions2?.candidates)?.url || n.display_url, dash: hq || undefined });
       return;
