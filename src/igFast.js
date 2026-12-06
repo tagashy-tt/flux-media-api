@@ -54,6 +54,7 @@ function parseDash(xml) {
   const pool = h264.length ? h264 : vids;
   const video = pool.sort((a, b) => (b.height * b.width - a.height * a.width) || (b.bw - a.bw))[0];
   const audio = reps.filter(r => r.audio && r.url).sort((a, b) => b.bw - a.bw)[0];
+  if (process.env.IG_DEBUG !== 'off') console.log('[igFast] manifiesto: ' + reps.map(r => (r.audio ? 'a' : 'v') + (r.width ? r.width + 'x' + r.height : '') + '/' + (r.codecs || '?').slice(0, 5)).join(' '));
   return video ? { video: video.url, audio: audio?.url || null, width: video.width, height: video.height } : null;
 }
 
@@ -120,7 +121,21 @@ async function extract(url, cookies) {
   const code = shortcodeOf(url);
   if (!code) throw new Error('No es un enlace de publicación de Instagram');
   const errs = [];
-  if (cookies) { try { return await viaApp(code, cookieHeader(cookies)); } catch (e) { errs.push(e.message); } }
+  const px = (items) => Math.max(0, ...items.filter(i => i.kind === 'video').map(i => (i.dash?.width || i.width || 0) * (i.dash?.height || i.height || 0)));
+  if (cookies) {
+    try {
+      const app = await viaApp(code, cookieHeader(cookies));
+      // La API de la app a veces limita a 720p: si la consulta web pública trae más resolución, se usa esa.
+      if (app.some(i => i.kind === 'video') && px(app) < 1080 * 1080 * 0.9) {
+        try {
+          const web = await viaGraphql(code);
+          console.log(`[igFast] app=${px(app)}px web=${px(web)}px`);
+          if (px(web) > px(app)) { web.meta = app.meta || web.meta; return web; }
+        } catch (e) { console.log('[igFast] web sin mejora: ' + e.message.slice(0, 80)); }
+      }
+      return app;
+    } catch (e) { errs.push(e.message); }
+  }
   try { return await viaGraphql(code); } catch (e) { errs.push(e.message); }
   throw new Error(errs.join(' | '));
 }
