@@ -50,9 +50,8 @@ function parseDash(xml) {
     }
   }
   const vids = reps.filter(r => !r.audio && r.url);
-  const h264 = vids.filter(r => /avc1|h264/i.test(r.codecs));
-  const pool = h264.length ? h264 : vids;
-  const video = pool.sort((a, b) => (b.height * b.width - a.height * a.width) || (b.bw - a.bw))[0];
+  const isH = (r) => (/avc1|h264/i.test(r.codecs) ? 1 : 0);
+  const video = [...vids].sort((a, b) => (b.height * b.width - a.height * a.width) || (isH(b) - isH(a)) || (b.bw - a.bw))[0]; // la mayor resolución (aunque sea VP9); H.264 gana los empates
   const audio = reps.filter(r => r.audio && r.url).sort((a, b) => b.bw - a.bw)[0];
   if (process.env.IG_DEBUG !== 'off') console.log('[igFast] manifiesto: ' + reps.map(r => (r.audio ? 'a' : 'v') + (r.width ? r.width + 'x' + r.height : '') + '/' + (r.codecs || '?').slice(0, 5)).join(' '));
   return video ? { video: video.url, audio: audio?.url || null, width: video.width, height: video.height } : null;
@@ -99,6 +98,22 @@ async function viaApp(code, ck) {
   return items;
 }
 
+/** Endpoint de la web con sesión (el que usa yt-dlp): su manifiesto DASH trae el 1080p (VP9) que la API de la app no ofrece. */
+async function viaWeb(code, ck) {
+  const id = mediaId(code);
+  const r = await fetch(`https://www.instagram.com/api/v1/media/${id}/info/`, {
+    headers: { 'User-Agent': UA_WEB, 'X-IG-App-ID': APP_ID, 'X-CSRFToken': ck.csrf, 'X-Requested-With': 'XMLHttpRequest', Cookie: ck.cookie, Referer: `https://www.instagram.com/p/${code}/`, 'Accept-Language': 'en-US,en;q=0.9' },
+    signal: AbortSignal.timeout(12000)
+  });
+  if (!r.ok) throw new Error(`ig-web HTTP ${r.status}`);
+  const node = (await r.json()).items?.[0];
+  if (!node) throw new Error('ig-web sin items');
+  const items = itemsFrom(node);
+  if (!items.length) throw new Error('ig-web sin medios');
+  items.meta = metaOf(node);
+  return items;
+}
+
 async function viaGraphql(code) {
   const body = new URLSearchParams({ variables: JSON.stringify({ shortcode: code, fetch_tagged_user_count: null, hoisted_comment_id: null, hoisted_reply_id: null }), doc_id: DOC_ID, lsd: 'AVqbxe3J_YA' });
   const r = await fetch('https://www.instagram.com/graphql/query', {
@@ -128,7 +143,7 @@ async function extract(url, cookies) {
       // La API de la app a veces limita a 720p: si la consulta web pública trae más resolución, se usa esa.
       if (app.some(i => i.kind === 'video') && px(app) < 1080 * 1080 * 0.9) {
         try {
-          const web = await viaGraphql(code);
+          const web = await viaWeb(code, cookieHeader(cookies)).catch(() => viaGraphql(code));
           console.log(`[igFast] app=${px(app)}px web=${px(web)}px`);
           if (px(web) > px(app)) { web.meta = app.meta || web.meta; return web; }
         } catch (e) { console.log('[igFast] web sin mejora: ' + e.message.slice(0, 80)); }
