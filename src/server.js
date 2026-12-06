@@ -925,12 +925,26 @@ async function toMp3(file, id) {
 async function downloadWebMedia(url, type, id, referer, direct) {
   const web = require('./webMedia');
   await web.assertPublicUrl(url);
-  let candidates;
+  let candidates; let browserHdr = null;
   if (direct) {
     if (!web.MEDIA_EXT.test(new URL(url).pathname + new URL(url).search)) throw new Error('Not a direct media link');
     candidates = [{ url, kind: web.kindOf(url) }];
   } else {
     const page = await web.scrape(url, { referer });
+    if (!page.candidates.length) {
+      // Último recurso: Chromium abre la página (pasa Cloudflare / JavaScript) y captura el video que pide el reproductor.
+      try {
+        const bs = require('./browserSniff');
+        if (bs.enabled()) {
+          const t0 = Date.now();
+          const r = await bs.sniff(url);
+          console.log(`[browser] ${r.candidates.length} medios en ${Date.now() - t0} ms para ${new URL(url).hostname}`);
+          if (r.candidates.length) {
+            page.candidates = r.candidates; page.mediaPage = r.referer; page.browser = r;
+          }
+        }
+      } catch (e) { console.warn('[browser] falló:', String(e.message).slice(0, 200)); }
+    }
     if (!page.candidates.length) {
       // Reproductores incrustados que yt-dlp sí conoce (streamwish, filemoon, doodstream…): se prueba con cada iframe y la página como referer.
       const errs = [];
@@ -943,6 +957,7 @@ async function downloadWebMedia(url, type, id, referer, direct) {
     }
     candidates = page.candidates.filter(c => type === 'audio' ? true : c.kind !== 'audio');
     referer = referer || page.mediaPage || page.url;
+    browserHdr = page.browser ? { 'User-Agent': page.browser.userAgent, ...(page.browser.cookie ? { Cookie: page.browser.cookie } : {}) } : null;
   }
   const errors = [];
   for (const c of candidates.slice(0, 5)) {
@@ -952,12 +967,12 @@ async function downloadWebMedia(url, type, id, referer, direct) {
       let file;
       if (c.kind === 'hls' || c.kind === 'dash') {
         await runYtDlp([...commonArgs('other'), '--no-part', '--restrict-filenames', '--max-filesize', `${MAX_MB}M`, '--merge-output-format', 'mp4',
-          '--add-header', `Referer:${referer || url}`, '-o', `${base}.%(ext)s`, c.url], Math.max(15000, TIMEOUT_MS));
+          '--add-header', `Referer:${referer || url}`, ...(browserHdr ? ['--user-agent', browserHdr['User-Agent'], ...(browserHdr.Cookie ? ['--add-header', `Cookie:${browserHdr.Cookie}`] : [])] : []), '-o', `${base}.%(ext)s`, c.url], Math.max(15000, TIMEOUT_MS));
         file = fs.readdirSync(TEMP).filter(n => n.startsWith(`${id}.web.`)).map(n => path.join(TEMP, n))[0];
         if (!file) throw new Error('yt-dlp produced no file');
       } else {
         file = `${base}.${(c.url.split('?')[0].split('.').pop() || 'mp4').toLowerCase().slice(0, 4)}`;
-        await saveMedia(c.url, file, AbortSignal.timeout(Math.min(TIMEOUT_MS, 180000)), referer ? { Referer: referer } : {}, true);
+        await saveMedia(c.url, file, AbortSignal.timeout(Math.min(TIMEOUT_MS, 180000)), { ...(referer ? { Referer: referer } : {}), ...(browserHdr || {}) }, true);
       }
       const final = path.join(TEMP, `${id}.${type === 'audio' ? 'mp3' : 'mp4'}`);
       if (type === 'audio') return await toMp3(file, id);
