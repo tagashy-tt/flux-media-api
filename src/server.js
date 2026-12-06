@@ -549,10 +549,10 @@ const igCache = new Map();
 const igBad = new Map();
 const igKey = (url) => (String(url).match(/\/(?:p|reel|reels|tv)\/([A-Za-z0-9_-]+)/i) || [])[1] || null;
 
-async function extractInstagram(url, cookies) {
+async function extractInstagram(url, cookies, opts = {}) {
   const errors = [];
   const key = igKey(url);
-  const hit = key && igCache.get(key);
+  const hit = key && !opts.nocache && igCache.get(key);
   if (hit && Date.now() - hit.t < 10 * 60_000) { console.log('[extract] instagram OK via caché'); return hit.r; }
 
   for (const [name, run] of instagramMethods(url, cookies)) {
@@ -1054,7 +1054,7 @@ async function extractHandler(req, res) {
       cookies = cookieFile(platform);
 
       if (platform === 'instagram') {
-        return res.json(await extractInstagram(url, cookies));
+        return res.json(await extractInstagram(url, cookies, { nocache: req.query.nocache === '1' }));
       }
 
       // TikTok: posts de fotos y live photos (cada foto con su clip). Si es un video normal sigue el flujo de siempre.
