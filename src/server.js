@@ -938,7 +938,7 @@ async function downloadWebMedia(url, type, id, referer, direct) {
         if (bs.enabled()) {
           const t0 = Date.now();
           const r = await bs.sniff(url);
-          console.log(`[browser] ${r.candidates.length} medios en ${Date.now() - t0} ms para ${new URL(url).hostname}`);
+          console.log(`[browser] ${r.candidates.length} medios en ${Date.now() - t0} ms para ${new URL(url).hostname} · ${r.diag || ''}`);
           if (r.candidates.length) {
             page.candidates = r.candidates; page.mediaPage = r.referer; page.browser = r;
           }

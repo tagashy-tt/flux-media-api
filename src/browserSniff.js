@@ -77,7 +77,10 @@ function sniff(url, { timeoutMs = 40_000, web } = {}) {
       const cookie = cookies.filter((c) => { try { return new URL(found[0]?.url || url).hostname.endsWith(c.domain.replace(/^\./, '')); } catch { return false; } }).map((c) => `${c.name}=${c.value}`).join('; ');
       const order = { hls: 0, dash: 1, video: 2, audio: 3 };
       const candidates = found.sort((a, b) => order[a.kind] - order[b.kind]);
-      return { candidates, pageUrl: page.url(), referer: page.url(), userAgent: ua, cookie };
+      const title = await page.title().catch(() => '');
+      const frames = page.frames().length - 1;
+      const diag = `título «${String(title).slice(0, 60)}», ${frames} iframes, ${seen.size} medios vistos, ${hostOk.size} hosts${/just a moment|attention required|un momento|moment/i.test(title) ? ' · CLOUDFLARE BLOQUEA (desafío sin resolver)' : ''}`;
+      return { candidates, pageUrl: page.url(), referer: page.url(), userAgent: ua, cookie, diag };
     } finally { await ctx.close().catch(() => {}); scheduleClose(); }
   };
   const p = queue.then(run, run); queue = p.catch(() => {}); // una página a la vez
