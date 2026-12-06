@@ -1199,7 +1199,16 @@ async function extractHandler(req, res) {
         ext: info.ext || null,
         platform,
         media_type: short ? 'short' : (platform === 'youtube' ? 'video' : null),
-        extractor: info.extractor_key || info.extractor || null
+        extractor: info.extractor_key || info.extractor || null,
+        // Estadísticas (las usa /ytcheck): solo aparecen las que el sitio entrega
+        stats: info.view_count != null || info.like_count != null ? {
+          views: info.view_count ?? null, likes: info.like_count ?? null, comments: info.comment_count ?? null,
+          subscribers: info.channel_follower_count ?? null, upload_date: info.upload_date || null, release_timestamp: info.release_timestamp || null,
+          channel: info.channel || info.uploader || null, channel_url: info.channel_url || null, verified: info.channel_is_verified ?? null,
+          width: info.width || null, height: info.height || null, fps: info.fps || null, live: !!info.is_live, age_limit: info.age_limit || 0,
+          categories: info.categories || [], tags: (info.tags || []).length,
+          formats: [...new Set((info.formats || []).filter(f => f.height && f.vcodec && f.vcodec !== 'none').map(f => f.height))].sort((a, b) => b - a).slice(0, 8)
+        } : null
       });
     });
   } catch (e) {
