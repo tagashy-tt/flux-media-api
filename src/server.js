@@ -1009,15 +1009,16 @@ async function downloadMedia(url, platform, type, quality, id, cookies, maxMB, r
   if (platform === 'instagram') {
     // Same rule as extraction: everything that works without the account goes first.
     const session = engines.pop();
+    // Con sesión, yt-dlp ofrece el 1080p (VP9) que el mp4 progresivo (720p) no trae: va primero. Todo lo demás son respaldos.
+    if (cookies) engines.push(session);
     engines.push(
-      // API propia primero: es la única que entrega la calidad original (DASH hasta 1080p). yt-dlp queda de respaldo.
       ['flux-ig', async () => downloadInstagramItems(await require('./igFast').extract(url, cookies), type, id)],
       ['yt-dlp-public', () => downloadWithYtDlp(url, platform, type, quality, id, null, maxMB)],
       ['gallery-dl-public', async () =>
         downloadInstagramItems(await galleryDlItems(url, null), type, id)]
     );
     if (cookies) {
-      engines.push(session, ['gallery-dl', async () =>
+      engines.push(['gallery-dl', async () =>
         downloadInstagramItems(await galleryDlItems(url, cookies), type, id)]);
     }
     engines.push(['instagram-embed', async () =>
