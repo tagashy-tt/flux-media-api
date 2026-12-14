@@ -1328,7 +1328,9 @@ async function downloadHandler(req, res) {
       );
 
       try {
-        await pipeline(fs.createReadStream(output), res);
+        const rs = fs.createReadStream(output);
+        rs.on('error', () => {}); // si el cliente corta y el archivo se borra mientras abre, no debe tumbar el servidor
+        await pipeline(rs, res);
       } catch (streamError) {
         if (!res.destroyed) res.destroy(streamError);
         throw streamError;
@@ -1396,3 +1398,7 @@ app.listen(PORT, '0.0.0.0', () => {
   probeInstagram().catch(e => console.log(`[probe] ig: ${e.message}`));
   search.selfTest();
 });
+
+// Red de seguridad: un error suelto de un stream/archivo no debe reiniciar toda la API.
+process.on('uncaughtException', (e) => console.error('[uncaught]', e?.code || '', e?.message || e));
+process.on('unhandledRejection', (e) => console.error('[unhandled]', e?.message || e));
