@@ -1,4 +1,4 @@
-# Flux Media API v1.4.3
+# Flux Media API v1.4.4
 
 Private extraction API intended to be shared by Flux Bot and TAY WhatsApp Bot.
 
@@ -79,3 +79,8 @@ The supplied Flux v4.3 ZIP does not yet contain a client for this API. Add a sma
 - The API uses a bounded number of concurrent downloads and a maximum file size.
 - `MAX_DOWNLOAD_MB` is a file-size safety ceiling, not a data-plan quota.
 - Do not expose API keys in public client apps. Keep them only in server-side bot environments.
+
+
+## TikTok quality verification (v1.4.4)
+
+TikTok downloads now retain the metadata for each official `bitrateInfo` variant, try the highest eligible variants first, and verify the downloaded file with `ffprobe` before selecting the result. Logs include `[tiktok-quality]` candidate and selected dimensions/FPS. The 2160p profile is capped at 60 FPS; 1080p is allowed up to 120 FPS. Generic TikTok media URLs are fallback candidates only.
