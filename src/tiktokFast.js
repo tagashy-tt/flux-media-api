@@ -132,6 +132,7 @@ async function fromPage(id, url) {
   if (!item) throw new Error(`la página no trae datos (HTTP ${res.status})`);
   const out = normalize(item, { cookie: cookieHeader(res), url: res.url || page });
   if (!out.video.length && !out.images.length) throw new Error('el post no trae enlaces de media');
+  if (process.env.TIKTOK_PROBE !== '0' && out.video.length && out.id) require('./tiktokOriginal').probe(out.id).catch(() => {}); // sondeo en segundo plano (solo logs)
   return out;
 }
 
