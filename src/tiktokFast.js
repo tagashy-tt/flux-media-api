@@ -53,6 +53,11 @@ function pickVideoCandidates(item) {
     return { width: w, height: h, short: w && h ? Math.min(w, h) : Math.max(w, h), fps };
   };
   const cap = (short) => short <= 1080 ? 120 : 60;
+  // Diagnóstico: todo lo que TikTok anuncia (antes de filtrar), para saber si ofrece 2160p.
+  try {
+    const rows = br.map((b) => { const d = dims(b); return `${d.width}x${d.height}@${d.fps || '?'} ${b.CodecType || b.codecType || '?'} ${b.GearName || b.gearName || ''} q=${b.QualityType ?? b.qualityType ?? '?'} ${Math.round((Number(b.Bitrate || b.bitrate) || 0) / 1000)}kbps`; });
+    console.log(`[tiktok-raw] video=${v.width || '?'}x${v.height || '?'} ratio=${v.ratio || '?'} bitrateInfo=${br.length} :: ${rows.join(' | ') || 'vacío'}`);
+  } catch {}
   const ranked = br.map((b) => ({ b, d: dims(b), a: b.PlayAddr || b.playAddr || b.PlayAddrStruct || b.playAddrStruct || {} }))
     .filter(({ d }) => (!d.short || d.short <= 2160) && (!d.fps || !d.short || d.fps <= cap(d.short)))
     .sort((x, y) => (y.d.width * y.d.height - x.d.width * x.d.height) ||
