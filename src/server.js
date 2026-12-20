@@ -127,9 +127,12 @@ function isYouTubeShort(url) {
   return new URL(url).pathname.toLowerCase().startsWith('/shorts/');
 }
 
-function cookieFile(platform) {
+function cookieFile(platform, url = '') {
+  let isFb = false;
+  try { isFb = platform === 'other' && /(^|\.)(facebook\.com|fb\.watch|fb\.com)$/.test(new URL(url).hostname.toLowerCase()); } catch { /* sin URL */ }
   const name = platform === 'instagram' ? 'IG_COOKIES_B64' :
-    platform === 'youtube' ? 'YT_COOKIES_B64' : '';
+    platform === 'youtube' ? 'YT_COOKIES_B64' :
+    isFb ? 'FB_COOKIES_B64' : '';
 
   if (!name) return null;
 
@@ -1101,7 +1104,7 @@ async function extractHandler(req, res) {
     const referer = String(req.query.referer || '').slice(0, 500);
 
     await withSlot(async () => {
-      cookies = cookieFile(platform);
+      cookies = cookieFile(platform, url);
 
       if (platform === 'instagram') {
         return res.json(await extractInstagram(url, cookies, { nocache: req.query.nocache === '1' }));
@@ -1293,7 +1296,7 @@ async function downloadHandler(req, res) {
     const maxMB = wantedMB >= 10 ? Math.min(wantedMB, MAX_MB) : 0;
 
     await withSlot(async () => {
-      cookies = cookieFile(platform);
+      cookies = cookieFile(platform, url);
 
       const result = await downloadMedia(url, platform, type, quality, id, cookies, maxMB, referer);
       output = result.output;
