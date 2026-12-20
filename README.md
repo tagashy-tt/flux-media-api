@@ -1,4 +1,4 @@
-# Flux Media API v1.0
+# Flux Media API v1.4.3
 
 Private extraction API intended to be shared by Flux Bot and TAY WhatsApp Bot.
 
@@ -13,7 +13,7 @@ Private extraction API intended to be shared by Flux Bot and TAY WhatsApp Bot.
    - `WHATSAPP_API_KEY`: a different long random secret used only by WhatsApp.
    - Optional `BINOX_API_KEY`: separate secret for Binox's own server. On that server it goes in `WHATSAPP_API_KEY`, together with `FLUX_MEDIA_API_URL`. Delete the variable here to revoke access.
    - Optional `YT_COOKIES_B64` and `IG_COOKIES_B64`: base64-encoded Netscape cookie files, only if you are authorized to use those sessions. Do not commit cookie files.
-   - Optional `MAX_DOWNLOAD_MB=180`, `DOWNLOAD_TIMEOUT_SEC=240`, `MAX_CONCURRENT_DOWNLOADS=2`.
+   - Optional `MAX_DOWNLOAD_MB=1024`, `DOWNLOAD_TIMEOUT_SEC=240`, `MAX_CONCURRENT_DOWNLOADS=2`.
 6. Generate a Railway public domain.
 7. Test `https://YOUR-DOMAIN/api/v1/health` (health is intentionally public and contains no secrets).
 
@@ -32,8 +32,8 @@ All endpoints except health require `x-api-key`.
 - `GET /api/v1/capabilities`
 - `GET /api/v1/extract?url=<encoded-url>`
 - `GET /api/youtube/download?url=<encoded-url>&type=video&quality=1080`
-- `GET /api/v1/download?url=<encoded-url>&type=video&quality=1080`
-- `POST /api/v1/download` JSON `{ "url": "...", "type": "video", "quality": "1080" }`
+- `GET /api/v1/download?url=<encoded-url>&type=video`
+- `POST /api/v1/download` JSON `{ "url": "...", "type": "video" }`
 - `GET /api/v1/search?q=<name>&type=anime|manga|manhwa|manhua|series|movie`
 - `POST /api/v1/identify?type=anime|manga&origin=Manhwa|Manhua&only=SauceNAO,IQDB` with the image, sticker, GIF or video as the request body
 
@@ -48,9 +48,9 @@ Both search endpoints are SFW by default. `adult=1` adds 18+ results and `adult=
 - `LENS_CLIENTS` (default `flux,whatsapp`): which API keys may spend Google Lens searches. Add `binox` to allow his server.
 - Optional `MAX_CONCURRENT_SEARCHES=3`, `MAX_SEARCH_UPLOAD_MB=40`.
 
-`maxmb=<size>` (optional, videos) picks a source that already fits that size. `quality` above 1080 (up to 1440) is only used when it fits.
+`quality` is optional. If omitted, the API uses `best`: highest-quality video/audio streams exposed by the source, without a 1080p cap or video re-encoding. `maxmb=<size>` is an explicit size compromise and can select a lower-quality source; omit it for original-quality mode. Container remuxing may occur when separate audio/video streams must be combined, but the video/audio streams are copied rather than re-encoded.
 
-Downloads are streamed as binary. `type=audio` returns MP3; `type=video` requests MP4 where the source permits. The `/api/youtube/download` route is kept compatible with the current TAY WhatsApp `anydl.js` integration (`x-api-key`, `url`, `type`, `quality`).
+Downloads are streamed as binary. `type=audio` returns MP3; `type=video` preserves the best available source/container where possible. The platform may itself have transcoded the uploaded media: this API cannot recover a creator's camera-original file if the platform does not expose it. The `/api/youtube/download` route is kept compatible with the current TAY WhatsApp `anydl.js` integration (`x-api-key`, `url`, `type`, `quality`).
 
 ## Connect TAY WhatsApp Bot
 
