@@ -41,52 +41,51 @@ const cookieHeader = (res) => {
   try { return (res.headers.getSetCookie?.() || []).map((c) => c.split(';')[0]).filter(Boolean).join('; '); } catch { return ''; }
 };
 
-/** Mejor enlace de video del itemStruct (sin marca de agua cuando la página lo da). */
-function pickVideo(item) {
+/** Variantes oficiales ordenadas por resolución, FPS y bitrate. Conserva metadatos junto a cada URL. */
+function pickVideoCandidates(item) {
   const v = item?.video || {};
-  const out = [];
   const br = Array.isArray(v.bitrateInfo) ? [...v.bitrateInfo] : [];
   const dims = (b) => {
-    const a = b.PlayAddr || b.playAddr || {};
-    const w = Number(a.Width || a.width || b.Width || b.width || v.width || 0);
+    const a = b.PlayAddr || b.playAddr || b.PlayAddrStruct || b.playAddrStruct || {};
+    const w = Number(a.Width || a.width || b.Width || b.width || b.width || v.width || 0);
     const h = Number(a.Height || a.height || b.Height || b.height || v.height || 0);
-    return { short: w && h ? Math.min(w, h) : h || w || 0, fps: Number(b.FPS || b.fps || b.Fps || 0) || 0 };
+    const fps = Number(b.FPS || b.fps || b.Fps || a.FPS || 0) || 0;
+    return { width: w, height: h, short: w && h ? Math.min(w, h) : Math.max(w, h), fps };
   };
-  const fpsCap = (short) => short <= 1080 ? 120 : 60;
-  const valid = br.filter((b) => {
-    const d = dims(b);
-    return (!d.short || d.short <= 2160) && (!d.fps || !d.short || d.fps <= fpsCap(d.short));
-  });
-  const ranked = valid.length ? valid : br;
-  ranked.sort((a, b) => {
-    const x = dims(a), y = dims(b);
-    return (y.short - x.short) || (y.fps - x.fps) ||
-      ((Number(b.Bitrate) || 0) - (Number(a.Bitrate) || 0));
-  });
-  for (const b of ranked) for (const u of (b.PlayAddr?.UrlList || b.playAddr?.UrlList || b.playAddr?.urlList || [])) out.push(u);
-  if (v.playAddr) out.push(v.playAddr);
-  for (const u of (v.PlayAddrStruct?.UrlList || [])) out.push(u);
-  if (v.downloadAddr) out.push(v.downloadAddr); // último recurso (suele traer marca)
-  return [...new Set(out.filter(isHttp))];
+  const cap = (short) => short <= 1080 ? 120 : 60;
+  const ranked = br.map((b) => ({ b, d: dims(b), a: b.PlayAddr || b.playAddr || b.PlayAddrStruct || b.playAddrStruct || {} }))
+    .filter(({ d }) => (!d.short || d.short <= 2160) && (!d.fps || !d.short || d.fps <= cap(d.short)))
+    .sort((x, y) => (y.d.width * y.d.height - x.d.width * x.d.height) ||
+      (y.d.fps - x.d.fps) || ((Number(y.b.Bitrate || y.b.bitrate) || 0) - (Number(x.b.Bitrate || x.b.bitrate) || 0)));
+  const out = [];
+  for (const { b, d, a } of ranked) {
+    const urls = a.UrlList || a.urlList || b.UrlList || b.urlList || [];
+    for (const url of urls) if (isHttp(url)) out.push({ url, ...d, bitrate: Number(b.Bitrate || b.bitrate || 0) || null, codec: b.CodecType || b.codecType || b.codec || null, source: 'bitrateInfo' });
+  }
+  // Los enlaces genéricos se mantienen únicamente como fallback, nunca por delante de bitrateInfo.
+  for (const url of [v.playAddr, v.PlayAddr, v.downloadAddr]) {
+    const value = typeof url === 'string' ? url : null;
+    if (isHttp(value) && !out.some((x) => x.url === value)) out.push({ url: value, width: Number(v.width) || null, height: Number(v.height) || null, fps: null, bitrate: null, codec: null, source: 'generic' });
+  }
+  const seen = new Set();
+  return out.filter((x) => !seen.has(x.url) && seen.add(x.url));
 }
+
+function pickVideo(item) { return pickVideoCandidates(item).map((x) => x.url); }
 
 function normalize(item, { cookie, url }) {
   const imgs = item.imagePost?.images;
   const images = Array.isArray(imgs) ? imgs.map((i) => i?.imageURL?.urlList?.[0] || i?.displayImage?.urlList?.[0]).filter(isHttp) : [];
   const video = images.length ? [] : pickVideo(item);
-  const variants = images.length ? [] : (Array.isArray(item.video?.bitrateInfo) ? item.video.bitrateInfo : [])
-    .map((b) => {
-      const a = b.PlayAddr || b.playAddr || {};
-      const width = Number(a.Width || a.width || b.Width || b.width || item.video?.width || 0) || null;
-      const height = Number(a.Height || a.height || b.Height || b.height || item.video?.height || 0) || null;
-      const fps = Number(b.FPS || b.fps || b.Fps || 0) || null;
-      const urls = a.UrlList || a.urlList || [];
-      return { width, height, fps, bitrate: Number(b.Bitrate || b.bitrate || 0) || null,
-        codec: b.CodecType || b.codecType || b.codec || null, urls: urls.filter(isHttp) };
-    })
-    .filter((v) => v.urls.length)
-    .sort((a, b) => ((b.width || 0) * (b.height || 0) - (a.width || 0) * (a.height || 0)) ||
-      ((b.fps || 0) - (a.fps || 0)) || ((b.bitrate || 0) - (a.bitrate || 0)));
+  const variants = images.length ? [] : (() => {
+    const grouped = new Map();
+    for (const candidate of pickVideoCandidates(item)) {
+      const key = [candidate.width, candidate.height, candidate.fps, candidate.bitrate, candidate.codec].join(':');
+      if (!grouped.has(key)) grouped.set(key, { width: candidate.width, height: candidate.height, fps: candidate.fps, bitrate: candidate.bitrate, codec: candidate.codec, urls: [] });
+      grouped.get(key).urls.push(candidate.url);
+    }
+    return [...grouped.values()];
+  })();
   return {
     via: 'flux-tiktok',
     id: item.id || idIn(url),
@@ -170,4 +169,4 @@ async function resolve(url) {
 
 const forget = (url) => { const id = idIn(url); if (id) cache.delete(id); };
 
-module.exports = { resolve, resolveId, pickVideo, normalize, forget, _cache: cache };
+module.exports = { resolve, resolveId, pickVideo, pickVideoCandidates, normalize, forget, _cache: cache };

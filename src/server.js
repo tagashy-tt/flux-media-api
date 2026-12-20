@@ -917,19 +917,62 @@ function isKnownHost(url) {
 
 // TikTok por servicios externos (tikwm → tikwm-alt → tiklydown → TIKTOK_APIS): primer enlace que baje un archivo real.
 async function downloadTikTokApis(url, type, id) {
-  // 1.º el extractor propio (página directa + caché, ~0,5 s); si falla, los servicios externos.
   let r;
-  try { r = await require('./tiktokFast').resolve(url); } catch (e) { console.warn('[tiktok-fast]', String(e.message).slice(0, 160)); r = await require('./tiktokApis').resolve(url); }
-  const links = type === 'audio' ? [r.music].filter(Boolean) : r.video;
-  if (!links.length) throw new Error(`${r.via} did not return a ${type} link`);
-  const ext = type === 'audio' ? 'mp3' : 'mp4';
-  const output = path.join(TEMP, `${id}.${ext}`);
-  const errors = [];
-  for (const link of links.slice(0, 3)) {
-    try { await saveMedia(link, output, AbortSignal.timeout(Math.min(TIMEOUT_MS, 120000)), { Referer: 'https://www.tiktok.com/', ...(r.headers?.Cookie ? { Cookie: r.headers.Cookie } : {}) }); return output; }
-    catch (e) { errors.push(e.message.slice(0, 80)); }
+  try { r = await require('./tiktokFast').resolve(url); }
+  catch (e) { console.warn('[tiktok-fast]', String(e.message).slice(0, 160)); r = await require('./tiktokApis').resolve(url); }
+  if (type === 'audio') {
+    if (!r.music) throw new Error(`${r.via} did not return an audio link`);
+    const output = path.join(TEMP, `${id}.mp3`);
+    await saveMedia(r.music, output, AbortSignal.timeout(Math.min(TIMEOUT_MS, 120000)), { Referer: 'https://www.tiktok.com/', ...(r.headers?.Cookie ? { Cookie: r.headers.Cookie } : {}) });
+    return output;
   }
-  throw new Error(`${r.via}: ${errors.join(' | ')}`);
+
+  // Mantener cada URL unida a su resolución/FPS evita perder la variante 4K al descargar.
+  const fast = require('./tiktokFast');
+  const candidates = typeof fast.pickVideoCandidates === 'function'
+    ? fast.pickVideoCandidates(r._item || {})
+    : (r.video || []).map((url) => ({ url, width: null, height: null, fps: null, source: 'legacy' }));
+  // resolve() publica las URLs ya ordenadas; recuperar sus metadatos de variants.
+  const enriched = [];
+  for (const variant of (r.variants || [])) {
+    for (const mediaUrl of (variant.urls || [])) enriched.push({ url: mediaUrl, width: variant.width, height: variant.height, fps: variant.fps, bitrate: variant.bitrate, source: 'bitrateInfo' });
+  }
+  for (const mediaUrl of (r.video || [])) if (!enriched.some((x) => x.url === mediaUrl)) enriched.push({ url: mediaUrl, source: 'fallback' });
+  const ordered = enriched.length ? enriched : candidates;
+  if (!ordered.length) throw new Error(`${r.via} did not return a video link`);
+
+  const headers = { Referer: 'https://www.tiktok.com/', ...(r.headers?.Cookie ? { Cookie: r.headers.Cookie } : {}) };
+  const attempts = [];
+  let best = null;
+  for (let i = 0; i < Math.min(ordered.length, 12); i++) {
+    const candidate = ordered[i];
+    const temp = path.join(TEMP, `${id}-tt-${i}.mp4`);
+    try {
+      await saveMedia(candidate.url, temp, AbortSignal.timeout(Math.min(TIMEOUT_MS, 180000)), headers);
+      const probe = await runCommand('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,r_frame_rate,codec_name', '-of', 'json', temp], 15000);
+      const stream = JSON.parse(probe.stdout || '{}').streams?.[0] || {};
+      const width = Number(stream.width) || Number(candidate.width) || 0;
+      const height = Number(stream.height) || Number(candidate.height) || 0;
+      const fpsParts = String(stream.r_frame_rate || '').split('/').map(Number);
+      const fps = fpsParts.length === 2 && fpsParts[1] ? fpsParts[0] / fpsParts[1] : Number(candidate.fps) || 0;
+      const score = width * height * 1000 + fps;
+      console.log(`[tiktok-quality] candidate=${i + 1}/${ordered.length} declared=${candidate.width || '?'}x${candidate.height || '?'}@${candidate.fps || '?'} actual=${width || '?'}x${height || '?'}@${fps ? fps.toFixed(2) : '?'} codec=${stream.codec_name || '?'} source=${candidate.source || 'url'}`);
+      if (!best || score > best.score) {
+        if (best?.file) fs.rmSync(best.file, { force: true });
+        best = { file: temp, score, width, height, fps };
+      } else fs.rmSync(temp, { force: true });
+      // No seguir descargando si ya se verificó la resolución superior del perfil (2160p).
+      if (width >= 2160 && fps <= 60.5) break;
+    } catch (e) {
+      attempts.push(`${candidate.width || '?'}x${candidate.height || '?'}: ${String(e.message).slice(0, 100)}`);
+      fs.rmSync(temp, { force: true });
+    }
+  }
+  if (!best) throw new Error(`${r.via}: no TikTok variant could be downloaded/probed (${attempts.join(' | ')})`);
+  const output = path.join(TEMP, `${id}.mp4`);
+  fs.renameSync(best.file, output);
+  console.log(`[tiktok-quality] selected=${best.width}x${best.height}@${best.fps ? best.fps.toFixed(2) : '?'} verified=true`);
+  return output;
 }
 
 // Audio de un archivo de video ya descargado (mp3).
@@ -1064,7 +1107,7 @@ async function downloadMedia(url, platform, type, quality, id, cookies, maxMB, r
 app.get('/api/v1/health', (_req, res) => res.json({
   ok: true,
   service: 'flux-media-api',
-  version: '1.4.3',
+  version: '1.4.4',
   ytDlp: 'managed by container',
   galleryDl: 'managed by container',
   cobaltFallback: cobaltInstances().length > 0,
