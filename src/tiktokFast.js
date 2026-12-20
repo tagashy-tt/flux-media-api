@@ -7,13 +7,12 @@
  *   2. Pide la página y saca video sin marca de agua (mejor bitrate), fotos/slideshows, música, autor y estadísticas.
  *   3. Guarda las cookies de la página: el CDN las exige para bajar el archivo (se reenvían al descargar).
  *   4. Caché en RAM (TTL 8 min) y peticiones repetidas simultáneas comparten la misma consulta.
- *   5. Hedging: si la página tarda más de HEDGE_MS, se lanza en paralelo el respaldo (tikwm & co.) y gana el primero que responda.
+ *   5. Calidad: primero se usa la página oficial; solo si falla se consultan servicios externos.
  */
 const { itemFromHtml } = require('./tiktokPost');
 
 const UA = process.env.TIKTOK_UA || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 const TTL_MS = Number(process.env.TIKTOK_CACHE_SEC || 480) * 1000;
-const HEDGE_MS = Number(process.env.TIKTOK_HEDGE_MS || 2500); // la página tarda ~3 s desde Railway: el respaldo solo arranca si va claramente lenta (si falla, arranca al instante)
 const cache = new Map();    // id → { t, data }
 const inflight = new Map(); // id → Promise
 
@@ -47,8 +46,24 @@ function pickVideo(item) {
   const v = item?.video || {};
   const out = [];
   const br = Array.isArray(v.bitrateInfo) ? [...v.bitrateInfo] : [];
-  br.sort((a, b) => (Number(b.Bitrate) || 0) - (Number(a.Bitrate) || 0));
-  for (const b of br) for (const u of (b.PlayAddr?.UrlList || [])) out.push(u);
+  const dims = (b) => {
+    const a = b.PlayAddr || b.playAddr || {};
+    const w = Number(a.Width || a.width || b.Width || b.width || v.width || 0);
+    const h = Number(a.Height || a.height || b.Height || b.height || v.height || 0);
+    return { short: w && h ? Math.min(w, h) : h || w || 0, fps: Number(b.FPS || b.fps || b.Fps || 0) || 0 };
+  };
+  const fpsCap = (short) => short <= 1080 ? 120 : 60;
+  const valid = br.filter((b) => {
+    const d = dims(b);
+    return (!d.short || d.short <= 2160) && (!d.fps || !d.short || d.fps <= fpsCap(d.short));
+  });
+  const ranked = valid.length ? valid : br;
+  ranked.sort((a, b) => {
+    const x = dims(a), y = dims(b);
+    return (y.short - x.short) || (y.fps - x.fps) ||
+      ((Number(b.Bitrate) || 0) - (Number(a.Bitrate) || 0));
+  });
+  for (const b of ranked) for (const u of (b.PlayAddr?.UrlList || b.playAddr?.UrlList || b.playAddr?.urlList || [])) out.push(u);
   if (v.playAddr) out.push(v.playAddr);
   for (const u of (v.PlayAddrStruct?.UrlList || [])) out.push(u);
   if (v.downloadAddr) out.push(v.downloadAddr); // último recurso (suele traer marca)
@@ -59,6 +74,19 @@ function normalize(item, { cookie, url }) {
   const imgs = item.imagePost?.images;
   const images = Array.isArray(imgs) ? imgs.map((i) => i?.imageURL?.urlList?.[0] || i?.displayImage?.urlList?.[0]).filter(isHttp) : [];
   const video = images.length ? [] : pickVideo(item);
+  const variants = images.length ? [] : (Array.isArray(item.video?.bitrateInfo) ? item.video.bitrateInfo : [])
+    .map((b) => {
+      const a = b.PlayAddr || b.playAddr || {};
+      const width = Number(a.Width || a.width || b.Width || b.width || item.video?.width || 0) || null;
+      const height = Number(a.Height || a.height || b.Height || b.height || item.video?.height || 0) || null;
+      const fps = Number(b.FPS || b.fps || b.Fps || 0) || null;
+      const urls = a.UrlList || a.urlList || [];
+      return { width, height, fps, bitrate: Number(b.Bitrate || b.bitrate || 0) || null,
+        codec: b.CodecType || b.codecType || b.codec || null, urls: urls.filter(isHttp) };
+    })
+    .filter((v) => v.urls.length)
+    .sort((a, b) => ((b.width || 0) * (b.height || 0) - (a.width || 0) * (a.height || 0)) ||
+      ((b.fps || 0) - (a.fps || 0)) || ((b.bitrate || 0) - (a.bitrate || 0)));
   return {
     via: 'flux-tiktok',
     id: item.id || idIn(url),
@@ -67,7 +95,7 @@ function normalize(item, { cookie, url }) {
     nickname: item.author?.nickname || '',
     duration: Number(item.video?.duration) || null,
     cover: item.video?.originCover || item.video?.cover || item.video?.dynamicCover || images[0] || null,
-    video, images,
+    video, variants, images,
     music: item.music?.playUrl || null,
     musicTitle: item.music?.title || '',
     stats: { plays: item.stats?.playCount ?? null, likes: item.stats?.diggCount ?? null, comments: item.stats?.commentCount ?? null, shares: item.stats?.shareCount ?? null },
@@ -114,13 +142,15 @@ async function fromApis(url) {
 }
 
 async function race(id, url) {
-  const fast = fromPage(id, url);
-  fast.catch(() => {});
-  const early = await Promise.race([fast.then(() => 'ok', () => 'err'), new Promise((r) => setTimeout(() => r('slow'), HEDGE_MS))]);
-  if (early === 'ok') return fast;
-  const hedge = fromApis(url); // la página falló o va lenta: el respaldo corre en paralelo y gana el primero que responda
-  hedge.catch(() => {});
-  try { const w = await Promise.any([fast, hedge]); console.log(`[tiktok-fast] ganó ${w.via} (${early === 'err' ? 'la página falló' : 'la página iba lenta'})`); return w; } catch (e) { throw new Error((e.errors || [e]).map((x) => x.message).join(' | ')); }
+  // No competir contra proveedores externos: suelen responder antes ofreciendo una copia
+  // de menor bitrate. La página oficial tiene prioridad; terceros solo son fallback real.
+  try {
+    return await fromPage(id, url);
+  } catch (pageError) {
+    console.warn(`[tiktok-fast] página oficial falló; probando respaldo: ${String(pageError.message).slice(0, 140)}`);
+    try { return await fromApis(url); }
+    catch (apiError) { throw new Error(`${pageError.message} | ${apiError.message}`); }
+  }
 }
 
 /** → { via, id, title, author, video[], images[], music, cover, stats, headers } (cacheado). */

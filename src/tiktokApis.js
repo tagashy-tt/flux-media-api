@@ -42,7 +42,8 @@ function scan(json) {
 function parseTikwm(j, host) {
   if (!j || j.code !== 0 || !j.data) throw new Error(String(j?.msg || `code ${j?.code}`).slice(0, 80));
   const d = j.data;
-  const video = [abs(d.hdplay, host), abs(d.play, host)].filter(isHttp);
+  // HD primero; conservar enlaces alternativos para fallback, sin degradar el primero elegido.
+  const video = [...new Set([abs(d.hdplay, host), abs(d.play, host)].filter(isHttp))];
   const images = (Array.isArray(d.images) ? d.images : []).map((x) => (typeof x === 'string' ? x : x?.url)).filter(isHttp);
   if (!video.length && !images.length) throw new Error('sin enlaces');
   const pick = (v) => { if (typeof v === 'string') return isHttp(abs(v, host)) ? abs(v, host) : null; if (Array.isArray(v)) return v.map(pick).find(Boolean) || null; if (v && typeof v === 'object') for (const x of Object.values(v)) { const u = pick(x); if (u) return u; } return null; };

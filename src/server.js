@@ -16,7 +16,7 @@ app.use(express.json({ limit: '32kb' }));
 
 const PORT = Number(process.env.PORT || 3000);
 const TEMP = process.env.TEMP_DIR || path.join(os.tmpdir(), 'flux-media');
-const MAX_MB = Math.max(5, Number(process.env.MAX_DOWNLOAD_MB || 180));
+const MAX_MB = Math.max(5, Number(process.env.MAX_DOWNLOAD_MB || 1024));
 const TIMEOUT_MS = Math.max(30, Number(process.env.DOWNLOAD_TIMEOUT_SEC || 240)) * 1000;
 const COBALT_TIMEOUT_MS = Math.max(30, Number(process.env.COBALT_TIMEOUT_SEC || 180)) * 1000;
 const MAX_CONCURRENT = Math.max(1, Number(process.env.MAX_CONCURRENT_DOWNLOADS || 2));
@@ -828,12 +828,11 @@ function findOutput(id, type) {
   return name ? path.join(TEMP, name) : null;
 }
 
-// Video format rules. Without maxMB: same behaviour as before (best video up to the requested quality).
-// With maxMB (the WhatsApp bot sends it): pick a source that already fits, so nothing has to be re-encoded
-// to shrink it. Above 1080p (up to 1440p, never 4K) only when the file is small enough to convert quickly.
+// Original mode: choose the highest-quality streams exposed by the source, with no
+// resolution/codec/bitrate cap and no re-encoding. maxMB is an explicit opt-in size compromise.
 function videoFormatArgs(height, maxMB) {
+  if (!maxMB) return ['-f', 'bv*+ba/b'];
   const sort = ['-S', `res:${height},fps:60,vcodec:h264,acodec:m4a`];
-  if (!maxMB) return [...sort, '-f', 'bv*+ba/b'];
 
   const fits = mb => `[filesize<?${mb}M][filesize_approx<?${mb}M]`;
   const cap = Math.floor(maxMB * 0.88); // leaves room for the audio track
@@ -857,6 +856,7 @@ function videoFormatArgs(height, maxMB) {
 
 async function downloadWithYtDlp(url, platform, type, quality, id, cookies, maxMB, referer = '') {
   const template = path.join(TEMP, `${id}.%(ext)s`);
+  const original = !/^\d+$/.test(String(quality || 'best'));
   const height = Number(quality) >= 144 && Number(quality) <= 4320 && Number(quality) !== 192
     ? Number(quality) : 1080;
 
@@ -880,7 +880,10 @@ async function downloadWithYtDlp(url, platform, type, quality, id, cookies, maxM
     );
   } else {
     // Requested quality at most, preferring H.264/AAC so Discord and WhatsApp can play it.
-    base.push(...videoFormatArgs(height, maxMB), '--merge-output-format', 'mp4');
+    base.push(...videoFormatArgs(height, maxMB));
+    // MP4 merging is only forced for an explicit legacy quality/size request. In original mode
+    // yt-dlp keeps the best compatible container and merely muxes separate streams (no encode).
+    if (!original && maxMB) base.push('--merge-output-format', 'mp4');
   }
 
   const started = Date.now();
@@ -982,7 +985,7 @@ async function downloadWebMedia(url, type, id, referer, direct) {
       const base = path.join(TEMP, `${id}.web`);
       let file;
       if (c.kind === 'hls' || c.kind === 'dash') {
-        await runYtDlp([...commonArgs('other'), '--no-part', '--restrict-filenames', '--max-filesize', `${MAX_MB}M`, '--merge-output-format', 'mp4',
+        await runYtDlp([...commonArgs('other'), '--no-part', '--restrict-filenames', '--max-filesize', `${MAX_MB}M`,
           '--add-header', `Referer:${referer || url}`, ...(browserHdr ? ['--user-agent', browserHdr['User-Agent'], ...(browserHdr.Cookie ? ['--add-header', `Cookie:${browserHdr.Cookie}`] : [])] : []), '-o', `${base}.%(ext)s`, c.url], Math.max(15000, TIMEOUT_MS));
         file = fs.readdirSync(TEMP).filter(n => n.startsWith(`${id}.web.`)).map(n => path.join(TEMP, n))[0];
         if (!file) throw new Error('yt-dlp produced no file');
@@ -990,14 +993,10 @@ async function downloadWebMedia(url, type, id, referer, direct) {
         file = `${base}.${(c.url.split('?')[0].split('.').pop() || 'mp4').toLowerCase().slice(0, 4)}`;
         await saveMedia(c.url, file, AbortSignal.timeout(Math.min(TIMEOUT_MS, 180000)), { ...(referer ? { Referer: referer } : {}), ...(browserHdr || {}) }, true);
       }
-      const final = path.join(TEMP, `${id}.${type === 'audio' ? 'mp3' : 'mp4'}`);
       if (type === 'audio') return await toMp3(file, id);
-      if (path.extname(file).toLowerCase() === '.mp4') { if (file !== final) fs.renameSync(file, final); return final; }
-      // webm/mkv/mov → mp4 (sin recomprimir si se puede)
-      await runCommand('ffmpeg', ['-y', '-hide_banner', '-loglevel', 'error', '-i', file, '-c', 'copy', '-movflags', '+faststart', final], 180000)
-        .catch(() => runCommand('ffmpeg', ['-y', '-hide_banner', '-loglevel', 'error', '-i', file, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-c:a', 'aac', '-movflags', '+faststart', final], 600000));
-      fs.rmSync(file, { force: true });
-      return final;
+      // Mantener el contenedor/extensión original. No transcodificar como fallback: si no se
+      // puede entregar el stream sin pérdida, se prueba otro extractor.
+      return file;
     } catch (e) { errors.push(e.message.slice(0, 100)); }
   }
   throw new Error(errors.join(' | ') || 'No media found');
@@ -1005,9 +1004,8 @@ async function downloadWebMedia(url, type, id, referer, direct) {
 
 // Every engine is a backup for the previous one.
 async function downloadMedia(url, platform, type, quality, id, cookies, maxMB, referer = '') {
-  const engines = [
-    ['yt-dlp', () => downloadWithYtDlp(url, platform, type, quality, id, cookies, maxMB, referer)]
-  ];
+  const ytDlpEngine = ['yt-dlp', () => downloadWithYtDlp(url, platform, type, quality, id, cookies, maxMB, referer)];
+  const engines = [ytDlpEngine];
 
   if (platform === 'instagram') {
     // Same rule as extraction: everything that works without the account goes first.
@@ -1033,11 +1031,10 @@ async function downloadMedia(url, platform, type, quality, id, cookies, maxMB, r
     engines.push(['instagram-embed', async () =>
       downloadInstagramItems(await instagramEmbedItems(url), type, id)]);
   } else if (platform === 'tiktok') {
-    // TikTok: si yt-dlp falla, los servicios externos (tikwm y compañía), luego Cobalt.
-    engines.push(
-      ['tiktok-apis', () => downloadTikTokApis(url, type, id)],
-      ['cobalt', () => downloadWithCobalt(url, type, quality, id)]
-    );
+    // TikTok: primero el extractor propio (elige el mayor bitrate de la página oficial);
+    // yt-dlp y los servicios externos quedan como respaldo, no como carrera de menor calidad.
+    engines.unshift(['tiktok-original', () => downloadTikTokApis(url, type, id)]);
+    engines.push(['cobalt', () => downloadWithCobalt(url, type, quality, id)]);
   } else if (platform === 'other' && !isKnownHost(url)) {
     // Página cualquiera: archivo directo, o el video que muestra la página (<video>, og:video, HLS…).
     engines.unshift(['web-direct', () => downloadWebMedia(url, type, id, referer, true)]);
@@ -1067,7 +1064,7 @@ async function downloadMedia(url, platform, type, quality, id, cookies, maxMB, r
 app.get('/api/v1/health', (_req, res) => res.json({
   ok: true,
   service: 'flux-media-api',
-  version: '1.4.0',
+  version: '1.4.3',
   ytDlp: 'managed by container',
   galleryDl: 'managed by container',
   cobaltFallback: cobaltInstances().length > 0,
@@ -1192,6 +1189,31 @@ async function extractHandler(req, res) {
 
       const short = platform === 'youtube' && isYouTubeShort(url);
 
+      // Inventario automático de variantes que expone el extractor/CDN. No se envía
+      // ningún menú al bot: sirve para diagnosticar y elegir la mejor pista disponible.
+      const availableFormats = (info.formats || [])
+        .filter(f => f && f.vcodec && f.vcodec !== 'none' && (f.url || f.format_id))
+        .map(f => ({
+          format_id: f.format_id || null,
+          ext: f.ext || null,
+          width: Number(f.width) || null,
+          height: Number(f.height) || null,
+          fps: Number(f.fps) || null,
+          vcodec: f.vcodec || null,
+          acodec: f.acodec || null,
+          tbr: Number(f.tbr) || null,
+          vbr: Number(f.vbr) || null,
+          abr: Number(f.abr) || null,
+          filesize: Number(f.filesize) || Number(f.filesize_approx) || null,
+          format_note: f.format_note || null,
+          protocol: f.protocol || null,
+          has_audio: !!(f.acodec && f.acodec !== 'none'),
+          has_video: true
+        }))
+        .sort((a, b) => ((b.width || 0) * (b.height || 0) - (a.width || 0) * (a.height || 0)) ||
+          ((b.fps || 0) - (a.fps || 0)) || ((b.tbr || 0) - (a.tbr || 0)))
+        .slice(0, 80);
+
       res.json({
         id: info.id || null,
         title: info.title || null,
@@ -1203,6 +1225,8 @@ async function extractHandler(req, res) {
         platform,
         media_type: short ? 'short' : (platform === 'youtube' ? 'video' : null),
         extractor: info.extractor_key || info.extractor || null,
+        available_formats: availableFormats,
+        best_available: availableFormats[0] || null,
         // Estadísticas (las usa /ytcheck): solo aparecen las que el sitio entrega
         stats: info.view_count != null || info.like_count != null ? {
           views: info.view_count ?? null, likes: info.like_count ?? null, comments: info.comment_count ?? null,
@@ -1210,7 +1234,7 @@ async function extractHandler(req, res) {
           channel: info.channel || info.uploader || null, channel_url: info.channel_url || null, verified: info.channel_is_verified ?? null,
           width: info.width || null, height: info.height || null, fps: info.fps || null, live: !!info.is_live, age_limit: info.age_limit || 0,
           categories: info.categories || [], tags: (info.tags || []).length,
-          formats: [...new Set((info.formats || []).filter(f => f.height && f.vcodec && f.vcodec !== 'none').map(f => f.height))].sort((a, b) => b - a).slice(0, 8)
+          formats: [...new Set(availableFormats.map(f => f.height).filter(Boolean))].sort((a, b) => b - a).slice(0, 12)
         } : null
       });
     });
@@ -1287,9 +1311,10 @@ async function downloadHandler(req, res) {
       return res.status(400).json({ error: 'type must be video, audio or mp3' });
     }
 
-    const quality = String(
-      req.query.quality || req.body?.quality || '1080'
-    ).replace(/[^0-9]/g, '').slice(0, 4) || '1080';
+    const qualityRaw = String(req.query.quality || req.body?.quality || 'best').toLowerCase();
+    const quality = /^(best|original|worst)$/.test(qualityRaw)
+      ? qualityRaw
+      : (qualityRaw.replace(/[^0-9]/g, '').slice(0, 4) || 'best');
 
     // Optional size target in MB for videos (10–MAX_DOWNLOAD_MB).
     const wantedMB = Math.floor(Number(req.query.maxmb || req.body?.maxmb) || 0);
