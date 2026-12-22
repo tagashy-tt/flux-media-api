@@ -106,6 +106,7 @@ function normalize(item, { cookie, url }) {
 async function fromPage(id, url) {
   const t0 = Date.now();
   const page = /\/@[^/]+\/(video|photo)\//.test(url) ? url.split('?')[0] : `https://www.tiktok.com/@_/video/${id}`;
+  const extra = require('./tiktokOriginal').extraVariants(id); // en paralelo con la página; nunca lanza
   const res = await fetch(page, {
     headers: { 'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9', Accept: 'text/html,application/xhtml+xml', 'Accept-Encoding': 'gzip, deflate, br' },
     redirect: 'follow', signal: AbortSignal.timeout(8000),
@@ -127,6 +128,12 @@ async function fromPage(id, url) {
   if (!item) throw new Error(`la página no trae datos (HTTP ${res.status})`);
   const out = normalize(item, { cookie: cookieHeader(res), url: res.url || page });
   if (!out.video.length && !out.images.length) throw new Error('el post no trae enlaces de media');
+  if (!out.images.length) {
+    // Variantes de la API móvil (download_addr / bit_rate): se suman tras las de la página; el descargador elige por ffprobe.
+    const more = await extra;
+    for (const v of more) { out.variants.push(v); for (const u of v.urls) if (!out.video.includes(u)) out.video.push(u); }
+    console.log(`[tiktok-fast] variantes: página=${out.variants.length - more.length} móvil=${more.length}`);
+  } else extra.catch(() => {});
   return out;
 }
 

@@ -44,4 +44,44 @@ async function probe(id) {
   return null;
 }
 
-module.exports = { probe };
+const isHttp = (u) => typeof u === 'string' && /^https?:\/\//i.test(u);
+
+/** aweme de la API de la app → candidatos { url, width, height, fps, bitrate, codec, source } (download_addr, bit_rate, play_addr). */
+function candidates(aw) {
+  const v = aw?.video || {};
+  const out = [];
+  const add = (addr, extra) => {
+    if (!addr) return;
+    const w = Number(addr.width || v.width) || null; const h = Number(addr.height || v.height) || null;
+    for (const url of (addr.url_list || [])) if (isHttp(url)) out.push({ url, width: w, height: h, fps: null, bitrate: null, codec: null, ...extra });
+  };
+  for (const b of (v.bit_rate || [])) add(b.play_addr, { bitrate: Number(b.bit_rate) || null, codec: b.is_h265 ? 'h265' : 'h264', source: 'mobile-bit_rate' });
+  add(v.download_addr, { source: 'mobile-download_addr' });
+  add(v.play_addr_h264, { codec: 'h264', source: 'mobile-play_addr' });
+  add(v.play_addr_bytevc1, { codec: 'h265', source: 'mobile-play_addr' });
+  add(v.play_addr, { source: 'mobile-play_addr' });
+  const seen = new Set();
+  return out.filter((x) => !seen.has(x.url) && seen.add(x.url));
+}
+
+/** Agrupa candidatos en el formato `variants` de tiktokFast.normalize. */
+function toVariants(list) {
+  const g = new Map();
+  for (const c of list) {
+    const k = [c.width, c.height, c.fps, c.bitrate, c.codec, c.source].join(':');
+    if (!g.has(k)) g.set(k, { width: c.width, height: c.height, fps: c.fps, bitrate: c.bitrate, codec: c.codec, source: c.source, urls: [] });
+    g.get(k).urls.push(c.url);
+  }
+  return [...g.values()];
+}
+
+/** Variantes extra de la API de la app. Nunca lanza: si TikTok no responde (429/vacío) devuelve []. TIKTOK_ORIGINAL=0 lo apaga. */
+async function extraVariants(id, ms = Number(process.env.TIKTOK_ORIGINAL_MS || 2500)) {
+  if (process.env.TIKTOK_ORIGINAL === '0') return [];
+  try {
+    const aw = await Promise.race([probe(id), new Promise((r) => setTimeout(() => r(null), ms))]);
+    return aw ? toVariants(candidates(aw)) : [];
+  } catch { return []; }
+}
+
+module.exports = { probe, candidates, toVariants, extraVariants };

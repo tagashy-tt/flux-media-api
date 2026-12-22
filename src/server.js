@@ -935,7 +935,7 @@ async function downloadTikTokApis(url, type, id) {
   // resolve() publica las URLs ya ordenadas; recuperar sus metadatos de variants.
   const enriched = [];
   for (const variant of (r.variants || [])) {
-    for (const mediaUrl of (variant.urls || [])) enriched.push({ url: mediaUrl, width: variant.width, height: variant.height, fps: variant.fps, bitrate: variant.bitrate, source: 'bitrateInfo' });
+    for (const mediaUrl of (variant.urls || [])) enriched.push({ url: mediaUrl, width: variant.width, height: variant.height, fps: variant.fps, bitrate: variant.bitrate, source: variant.source || 'bitrateInfo' });
   }
   for (const mediaUrl of (r.video || [])) if (!enriched.some((x) => x.url === mediaUrl)) enriched.push({ url: mediaUrl, source: 'fallback' });
   const ordered = enriched.length ? enriched : candidates;
