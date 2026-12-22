@@ -53,11 +53,6 @@ function pickVideoCandidates(item) {
     return { width: w, height: h, short: w && h ? Math.min(w, h) : Math.max(w, h), fps };
   };
   const cap = (short) => short <= 1080 ? 120 : 60;
-  // Diagnóstico: todo lo que TikTok anuncia (antes de filtrar), para saber si ofrece 2160p.
-  try {
-    const rows = br.map((b) => { const d = dims(b); return `${d.width}x${d.height}@${d.fps || '?'} ${b.CodecType || b.codecType || '?'} ${b.GearName || b.gearName || ''} q=${b.QualityType ?? b.qualityType ?? '?'} ${Math.round((Number(b.Bitrate || b.bitrate) || 0) / 1000)}kbps`; });
-    console.log(`[tiktok-raw] video=${v.width || '?'}x${v.height || '?'} ratio=${v.ratio || '?'} bitrateInfo=${br.length} :: ${rows.join(' | ') || 'vacío'}`);
-  } catch {}
   const ranked = br.map((b) => ({ b, d: dims(b), a: b.PlayAddr || b.playAddr || b.PlayAddrStruct || b.playAddrStruct || {} }))
     .filter(({ d }) => (!d.short || d.short <= 2160) && (!d.fps || !d.short || d.fps <= cap(d.short)))
     .sort((x, y) => (y.d.width * y.d.height - x.d.width * x.d.height) ||
@@ -132,7 +127,6 @@ async function fromPage(id, url) {
   if (!item) throw new Error(`la página no trae datos (HTTP ${res.status})`);
   const out = normalize(item, { cookie: cookieHeader(res), url: res.url || page });
   if (!out.video.length && !out.images.length) throw new Error('el post no trae enlaces de media');
-  if (process.env.TIKTOK_PROBE !== '0' && out.video.length && out.id) require('./tiktokOriginal').probe(out.id).catch(() => {}); // sondeo en segundo plano (solo logs)
   return out;
 }
 
