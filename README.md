@@ -1,32 +1,30 @@
-# Flux Media API — TikTok HD provider patch
+# Flux Media API — TikTok Toby + Instagram Polaris fix
 
-This patch adds the same core strategy used by the `hungr1yuri/yoink` TikTok engine: call `@tobyg74/tiktok-api-dl` v3 for its `videoHD` URL, then fall back to v1 metadata URLs. Yoink itself is not a separate independent extractor; its `tobyApi.js` wraps this same package and calls v3 then v1.
+Prepared against `tagashy-tt/flux-media-api` main, package version 1.4.4.
 
-## Important quality caveat
+## Apply safely
 
-`videoHD` is a provider-served HD candidate. It is **not proof** that the file is byte-for-byte identical to the creator's upload. The only way to prove that is to compare SHA-256 with a known copy of the creator's original file. The patch downloads candidates without re-encoding, probes their actual streams, and compares resolution, FPS, bitrate, then file size.
+1. Extract this ZIP.
+2. Open a terminal at the root of `flux-media-api` (the folder containing `package.json`).
+3. Run:
 
-## Files
-
-- `src/tiktokToby.js` — Toby v3/v1 resolver and response normalization.
-- `server-function.patch` — targeted change to `src/server.js` to add Toby candidates to the existing candidate comparison.
-- `package-json.patch` — adds the exact `@tobyg74/tiktok-api-dl` 1.4.0 dependency.
-- `test/tiktokToby.test.js` — offline normalization/priority tests.
-
-## Apply
-
-From the repository root, run:
-
-```sh
-patch -p1 < /path/to/server-function.patch
-patch -p1 < /path/to/package-json.patch
-mkdir -p src test
-cp /path/to/src/tiktokToby.js src/tiktokToby.js
-cp /path/to/test/tiktokToby.test.js test/tiktokToby.test.js
+```bash
+node /path/to/flux-fix/apply.js
 npm install
-node --test test/tiktokToby.test.js
 node --check src/tiktokToby.js
+node --check src/igFast.js
 node --check src/server.js
+node --test
 ```
 
-Do not deploy until the live TikTok comparison is run and reviewed. No API key, cookies, or private credentials are included in this patch.
+`apply.js` checks that each expected code section exists before editing it and creates `.bak-flux-fix` backups beside modified files. It copies the Toby adapter and two tests into the repository. If a section does not match this repository version, it stops instead of guessing.
+
+## What changes
+
+- TikTok: tries Toby v3 and v1, then compares those URLs with the existing official TikTok page candidates. Every downloaded candidate is inspected with ffprobe; selection uses actual resolution, FPS, bitrate and file size. No re-encoding is introduced.
+- Instagram: adds a public-page extractor that reads `xig_polaris_media.if_not_gated_logged_out` before trying the old anonymous GraphQL request. Private/age-gated posts still need a valid session. yt-dlp and gallery-dl remain as fallbacks.
+- Docker: installs Playwright Chromium for Toby's browser-backed paths; the existing system Chromium remains available to `browserSniff.js`.
+
+This is a source patch, not a verified production release. The adapter tests can run locally, but a live smoke test is still required with a public TikTok URL and an Instagram reel/post. Check the resulting file's metadata and size; 4K labeling alone does not prove byte-identical original media.
+
+GitHub write operations were denied by the connected integration (HTTP 403), so no commit, PR, or Railway deployment was made. Production remains unchanged.
