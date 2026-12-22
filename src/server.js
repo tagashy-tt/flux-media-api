@@ -832,7 +832,7 @@ function findOutput(id, type) {
 // resolution/codec/bitrate cap and no re-encoding. maxMB is an explicit opt-in size compromise.
 function videoFormatArgs(height, maxMB) {
   if (!maxMB) return ['-f', 'bv*+ba/b'];
-  const sort = ['-S', `res:${height},fps:60,vcodec:h264,acodec:m4a`];
+  const sort = ['-S', `res:${height},fps:120,vcodec:h264,acodec:m4a`];
 
   const fits = mb => `[filesize<?${mb}M][filesize_approx<?${mb}M]`;
   const cap = Math.floor(maxMB * 0.88); // leaves room for the audio track

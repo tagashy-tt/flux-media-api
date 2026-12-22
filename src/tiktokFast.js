@@ -52,7 +52,7 @@ function pickVideoCandidates(item) {
     const fps = Number(b.FPS || b.fps || b.Fps || a.FPS || 0) || 0;
     return { width: w, height: h, short: w && h ? Math.min(w, h) : Math.max(w, h), fps };
   };
-  const cap = (short) => short <= 1080 ? 120 : 60;
+  const cap = () => 120;
   const ranked = br.map((b) => ({ b, d: dims(b), a: b.PlayAddr || b.playAddr || b.PlayAddrStruct || b.playAddrStruct || {} }))
     .filter(({ d }) => (!d.short || d.short <= 2160) && (!d.fps || !d.short || d.fps <= cap(d.short)))
     .sort((x, y) => (y.d.width * y.d.height - x.d.width * x.d.height) ||
