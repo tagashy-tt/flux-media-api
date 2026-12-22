@@ -81,6 +81,9 @@ function metaOf(node) {
   return { title: cap ? cap.slice(0, 200) : null, uploader: node.user?.username || node.owner?.username || null, description: cap };
 }
 
+/** Motivo que da Instagram cuando no hay items (sin cookies ni tokens). */
+const why = (j) => { const m = j && (j.message || j.status || (j.require_login ? 'require_login' : '')); return m ? ` (${String(m).slice(0, 80)}${j.checkpoint_url || j.challenge ? ' · checkpoint' : ''})` : ` (claves: ${Object.keys(j || {}).slice(0, 6).join(',') || 'vacío'})`; };
+
 async function viaApp(code, ck) {
   const id = mediaId(code);
   const r = await fetch(`https://i.instagram.com/api/v1/media/${id}/info/`, {
@@ -89,9 +92,9 @@ async function viaApp(code, ck) {
   });
   if (r.status === 401 || r.status === 403) throw new Error(`ig-api ${r.status} (sesión inválida o bloqueada)`);
   if (!r.ok) throw new Error(`ig-api HTTP ${r.status}`);
-  const j = await r.json();
+  const j = await r.json().catch(() => ({}));
   const node = j.items?.[0];
-  if (!node) throw new Error('ig-api sin items');
+  if (!node) throw new Error('ig-api sin items' + why(j));
   const items = itemsFrom(node);
   if (!items.length) throw new Error('ig-api sin medios');
   items.meta = metaOf(node);
@@ -106,8 +109,9 @@ async function viaWeb(code, ck) {
     signal: AbortSignal.timeout(12000)
   });
   if (!r.ok) throw new Error(`ig-web HTTP ${r.status}`);
-  const node = (await r.json()).items?.[0];
-  if (!node) throw new Error('ig-web sin items');
+  const j = await r.json().catch(() => ({}));
+  const node = j.items?.[0];
+  if (!node) throw new Error('ig-web sin items' + why(j));
   const items = itemsFrom(node);
   if (!items.length) throw new Error('ig-web sin medios');
   items.meta = metaOf(node);
@@ -178,7 +182,11 @@ async function extract(url, cookies) {
         } catch (e) { console.log('[igFast] web sin mejora: ' + e.message.slice(0, 80)); }
       }
       return app;
-    } catch (e) { errs.push(e.message); }
+    } catch (e) {
+      errs.push(e.message);
+      // La API de la app falló (p. ej. "sin items"): probar el endpoint web con la misma sesión antes de rendirse.
+      try { return await viaWeb(code, cookieHeader(cookies)); } catch (e2) { errs.push(e2.message); }
+    }
   }
   try { return await viaGraphql(code); } catch (e) { errs.push(e.message); }
   try { return await viaEmbed(code); } catch (e) { errs.push(e.message); }
