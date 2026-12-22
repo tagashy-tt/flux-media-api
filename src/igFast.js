@@ -6,6 +6,7 @@
  * Si ambas fallan, el servidor sigue con yt-dlp / gallery-dl como respaldo. Caché de 10 min en server.js.
  */
 const fs = require('fs');
+const igCore = require('./instagramCore');
 
 const APP_ID = '936619743392459';
 const UA_APP = process.env.IG_APP_UA || 'Instagram 361.0.0.35.82 Android (33/13; 420dpi; 1080x2400; samsung; SM-S918B; dm3q; qcom; en_US; 674675155)';
@@ -13,14 +14,8 @@ const UA_WEB = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KH
 const DOC_ID = process.env.IG_DOC_ID || '8845758582119845';
 const ALPHA = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 
-function shortcodeOf(url) {
-  return (new URL(url).pathname.match(/\/(?:p|reel|reels|tv)\/([A-Za-z0-9_-]+)/i) || [])[1] || null;
-}
-function mediaId(code) {
-  let id = 0n;
-  for (const ch of code.slice(0, 11)) { const i = ALPHA.indexOf(ch); if (i < 0) throw new Error('shortcode inválido'); id = id * 64n + BigInt(i); }
-  return id.toString();
-}
+function shortcodeOf(url) { return igCore.shortcodeOf(url); }
+function mediaId(code) { return igCore.mediaId(code); }
 /** cookies.txt (Netscape) → cabecera Cookie + csrftoken. */
 function cookieHeader(file) {
   const out = []; let csrf = '';
@@ -34,52 +29,13 @@ function cookieHeader(file) {
   return { cookie: out.join('; '), csrf };
 }
 
-const best = (arr) => (arr || []).filter(x => x?.url).sort((a, b) => (b.width * b.height || 0) - (a.width * a.height || 0))[0];
-function ext(u) { return (new URL(u).pathname.match(/\.([a-z0-9]{2,4})$/i) || [])[1]?.toLowerCase() || null; }
+const best = igCore.bestImage;
+function ext(u) { return igCore.extensionOf(u); }
 
-/** Manifiesto DASH de Instagram → mejor video (H.264) y mejor audio por separado: así se obtiene el 1080p original, que el mp4 progresivo (720p) no trae. */
-function parseDash(xml) {
-  if (!xml || typeof xml !== 'string') return null;
-  const dec = (u) => u.replace(/&amp;/g, '&').replace(/&#38;/g, '&').trim();
-  const reps = [];
-  for (const set of xml.matchAll(/<AdaptationSet\b([^>]*)>([\s\S]*?)<\/AdaptationSet>/gi)) {
-    const isAudio = /contentType="audio"|mimeType="audio/i.test(set[1]);
-    for (const r of set[2].matchAll(/<Representation\b([^>]*)>[\s\S]*?<BaseURL>([^<]+)<\/BaseURL>/gi)) {
-      const at = (k) => (r[1].match(new RegExp(`\\b${k}="([^"]*)"`, 'i')) || [])[1];
-      reps.push({ audio: isAudio, url: dec(r[2]), width: +at('width') || 0, height: +at('height') || 0, bw: +at('bandwidth') || 0, codecs: at('codecs') || '' });
-    }
-  }
-  const vids = reps.filter(r => !r.audio && r.url);
-  const isH = (r) => (/avc1|h264/i.test(r.codecs) ? 1 : 0);
-  const video = [...vids].sort((a, b) => (b.height * b.width - a.height * a.width) || (isH(b) - isH(a)) || (b.bw - a.bw))[0]; // la mayor resolución (aunque sea VP9); H.264 gana los empates
-  const audio = reps.filter(r => r.audio && r.url).sort((a, b) => b.bw - a.bw)[0];
-  if (process.env.IG_DEBUG !== 'off') console.log('[igFast] manifiesto: ' + reps.map(r => (r.audio ? 'a' : 'v') + (r.width ? r.width + 'x' + r.height : '') + '/' + (r.codecs || '?').slice(0, 5)).join(' '));
-  return video ? { video: video.url, audio: audio?.url || null, width: video.width, height: video.height } : null;
-}
-
-/** Un nodo (API interna o GraphQL) → lista de {kind,url,width,height,duration}. */
-function itemsFrom(node) {
-  const out = [];
-  const one = (n) => {
-    const v = n.video_versions ? best(n.video_versions)?.url : (n.is_video ? n.video_url : null);
-    if (v) {
-      const dash = parseDash(n.video_dash_manifest);
-      if (process.env.IG_DEBUG !== 'off') console.log(`[igFast] versiones=${(n.video_versions || []).map(x => x.width + 'x' + x.height).join(',') || '-'} · original=${n.original_width}x${n.original_height} · manifiesto=${n.video_dash_manifest ? n.video_dash_manifest.length + 'B' : 'no'} · dash=${dash ? dash.width + 'x' + dash.height + (dash.audio ? '+audio' : ' sin audio') : 'no'}`);
-      const hq = dash && dash.audio && dash.height >= (best(n.video_versions)?.height || 0) ? dash : null; // usar DASH también a igual resolución: suele ofrecer mayor bitrate
-      out.push({ kind: 'video', url: v, ext: ext(v) || 'mp4', width: best(n.video_versions)?.width || n.original_width || n.dimensions?.width, height: best(n.video_versions)?.height || n.original_height || n.dimensions?.height, duration: n.video_duration || undefined, thumbnail: best(n.image_versions2?.candidates)?.url || n.display_url, dash: hq || undefined });
-      return;
-    }
-    const p = best(n.image_versions2?.candidates)?.url || n.display_url;
-    if (p) out.push({ kind: 'photo', url: p, ext: ext(p) || 'jpg', width: n.original_width || n.dimensions?.width, height: n.original_height || n.dimensions?.height });
-  };
-  const kids = node.carousel_media || node.edge_sidecar_to_children?.edges?.map(e => e.node);
-  if (kids?.length) kids.forEach(one); else one(node);
-  return out;
-}
-function metaOf(node) {
-  const cap = node.caption?.text || node.edge_media_to_caption?.edges?.[0]?.node?.text || null;
-  return { title: cap ? cap.slice(0, 200) : null, uploader: node.user?.username || node.owner?.username || null, description: cap };
-}
+/** El core puro analiza manifiestos DASH y normaliza nodos públicos/API. */
+function parseDash(xml) { return igCore.parseDash(xml); }
+function itemsFrom(node) { return igCore.itemsFrom(node); }
+function metaOf(node) { return igCore.metaOf(node); }
 
 /** Motivo que da Instagram cuando no hay items (sin cookies ni tokens). */
 const why = (j) => { const m = j && (j.message || j.status || (j.require_login ? 'require_login' : '')); return m ? ` (${String(m).slice(0, 80)}${j.checkpoint_url || j.challenge ? ' · checkpoint' : ''})` : ` (claves: ${Object.keys(j || {}).slice(0, 6).join(',') || 'vacío'})`; };
@@ -193,4 +149,4 @@ async function extract(url, cookies) {
   throw new Error(errs.join(' | '));
 }
 
-module.exports = { nodeFromEmbed, extract, shortcodeOf, mediaId, itemsFrom, parseDash };
+module.exports = { nodeFromEmbed, extract, shortcodeOf, mediaId, itemsFrom, parseDash, metaOf };
