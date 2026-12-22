@@ -131,6 +131,35 @@ async function viaGraphql(code) {
   return items;
 }
 
+/** Página embed pública: trae contextJSON con shortcode_media (video_url/display_url/carrusel) sin sesión. */
+function nodeFromEmbed(html) {
+  const k = html.indexOf('"contextJSON":"');
+  if (k < 0) return null;
+  let i = k + 15; let esc = false; const start = i;
+  for (; i < html.length; i++) { const c = html[i]; if (esc) esc = false; else if (c === '\\') esc = true; else if (c === '"') break; }
+  try {
+    const ctx = JSON.parse(JSON.parse('"' + html.slice(start, i) + '"'));
+    return ctx.gql_data?.shortcode_media || ctx.shortcode_media || null;
+  } catch { return null; }
+}
+
+async function viaEmbed(code) {
+  let last = 'sin datos';
+  for (const page of [`https://www.instagram.com/p/${code}/embed/captioned/`, `https://www.instagram.com/reel/${code}/embed/captioned/`]) {
+    try {
+      const r = await fetch(page, { headers: { 'User-Agent': UA_WEB, 'Accept-Language': 'en-US,en;q=0.9' }, signal: AbortSignal.timeout(10000) });
+      if (!r.ok) { last = `HTTP ${r.status}`; continue; }
+      const node = nodeFromEmbed(await r.text());
+      if (!node) { last = 'sin contextJSON'; continue; }
+      const items = itemsFrom(node);
+      if (!items.length) { last = 'sin medios'; continue; }
+      items.meta = metaOf(node);
+      return items;
+    } catch (e) { last = String(e.message).slice(0, 60); }
+  }
+  throw new Error(`ig-embed ${last}`);
+}
+
 /** Devuelve items (con .meta) o lanza. `cookies` = ruta del cookies.txt o null. */
 async function extract(url, cookies) {
   const code = shortcodeOf(url);
@@ -152,7 +181,8 @@ async function extract(url, cookies) {
     } catch (e) { errs.push(e.message); }
   }
   try { return await viaGraphql(code); } catch (e) { errs.push(e.message); }
+  try { return await viaEmbed(code); } catch (e) { errs.push(e.message); }
   throw new Error(errs.join(' | '));
 }
 
-module.exports = { extract, shortcodeOf, mediaId, itemsFrom, parseDash };
+module.exports = { nodeFromEmbed, extract, shortcodeOf, mediaId, itemsFrom, parseDash };

@@ -24,3 +24,11 @@ test('extraVariants nunca lanza y se apaga con TIKTOK_ORIGINAL=0', async () => {
   assert.deepStrictEqual(await o.extraVariants('1'), []);
 });
 test('candidates sin datos → []', () => assert.deepStrictEqual(o.candidates(null), []));
+
+test('variantsOf (API web) agrupa bitrateInfo con fuente web-api', () => {
+  const f = require('../src/tiktokFast');
+  const item = { video: { width: 720, height: 1280, bitrateInfo: [{ Bitrate: 3000000, CodecType: 'h264', PlayAddr: { Width: 1080, Height: 1920, UrlList: ['https://cdn.example/x.mp4'] } }] } };
+  const v = f.variantsOf(item, 'web-api');
+  assert.strictEqual(v[0].source, 'web-api'); assert.strictEqual(v[0].height, 1920);
+  assert.deepStrictEqual(f.variantsOf(null, 'web-api'), []);
+});

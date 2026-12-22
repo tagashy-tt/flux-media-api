@@ -103,10 +103,33 @@ function normalize(item, { cookie, url }) {
   };
 }
 
+/** API web de escritorio (/api/item/detail): mismo formato de itemStruct que la página; puede traer variantes extra. Nunca lanza. TIKTOK_WEBAPI=0 la apaga. */
+async function webApiVariants(id, ms = Number(process.env.TIKTOK_WEBAPI_MS || 2500)) {
+  if (process.env.TIKTOK_WEBAPI === '0') return [];
+  try {
+    const res = await fetch(`https://www.tiktok.com/api/item/detail/?aid=1988&app_name=tiktok_web&device_platform=web_pc&itemId=${id}`, {
+      headers: { 'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9', Referer: `https://www.tiktok.com/@_/video/${id}` }, signal: AbortSignal.timeout(ms) });
+    if (!res.ok) { console.log(`[tiktok-webapi] HTTP ${res.status}`); return []; }
+    const item = (await res.json())?.itemInfo?.itemStruct;
+    return variantsOf(item, 'web-api');
+  } catch (e) { console.log(`[tiktok-webapi] ${String(e.message).slice(0, 80)}`); return []; }
+}
+
+function variantsOf(item, source) {
+  if (!item || item.imagePost) return [];
+  const g = new Map();
+  for (const c of pickVideoCandidates(item)) {
+    const k = [c.width, c.height, c.fps, c.bitrate, c.codec].join(':');
+    if (!g.has(k)) g.set(k, { width: c.width, height: c.height, fps: c.fps, bitrate: c.bitrate, codec: c.codec, source, urls: [] });
+    g.get(k).urls.push(c.url);
+  }
+  return [...g.values()];
+}
+
 async function fromPage(id, url) {
   const t0 = Date.now();
   const page = /\/@[^/]+\/(video|photo)\//.test(url) ? url.split('?')[0] : `https://www.tiktok.com/@_/video/${id}`;
-  const extra = require('./tiktokOriginal').extraVariants(id); // en paralelo con la página; nunca lanza
+  const extra = Promise.all([require('./tiktokOriginal').extraVariants(id), webApiVariants(id)]).then((a) => a.flat()); // en paralelo con la página; nunca lanza
   const res = await fetch(page, {
     headers: { 'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9', Accept: 'text/html,application/xhtml+xml', 'Accept-Encoding': 'gzip, deflate, br' },
     redirect: 'follow', signal: AbortSignal.timeout(8000),
@@ -131,8 +154,14 @@ async function fromPage(id, url) {
   if (!out.images.length) {
     // Variantes de la API móvil (download_addr / bit_rate): se suman tras las de la página; el descargador elige por ffprobe.
     const more = await extra;
-    for (const v of more) { out.variants.push(v); for (const u of v.urls) if (!out.video.includes(u)) out.video.push(u); }
-    console.log(`[tiktok-fast] variantes: página=${out.variants.length - more.length} móvil=${more.length}`);
+    const known = new Set(out.video);
+    let added = 0;
+    for (const v of more) {
+      const urls = v.urls.filter((u) => !known.has(u)); if (!urls.length) continue;
+      out.variants.push({ ...v, urls }); added += 1;
+      for (const u of urls) { known.add(u); out.video.push(u); }
+    }
+    console.log(`[tiktok-fast] variantes: página=${out.variants.length - added} extra(móvil+web-api)=${added}`);
   } else extra.catch(() => {});
   return out;
 }
@@ -176,4 +205,4 @@ async function resolve(url) {
 
 const forget = (url) => { const id = idIn(url); if (id) cache.delete(id); };
 
-module.exports = { resolve, resolveId, pickVideo, pickVideoCandidates, normalize, forget, _cache: cache };
+module.exports = { variantsOf, webApiVariants, resolve, resolveId, pickVideo, pickVideoCandidates, normalize, forget, _cache: cache };
