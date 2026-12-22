@@ -139,6 +139,7 @@ async function fromPage(id, url) {
       for (const u of urls) { known.add(u); out.video.push(u); }
     }
     console.log(`[tiktok-fast] variantes: página=${out.variants.length - added} extra(móvil+web-api)=${added}`);
+    console.log('[tiktok-fast] lista: ' + out.variants.map((v) => `${v.width || '?'}x${v.height || '?'}@${v.fps || '?'} ${v.codec || ''} ${v.bitrate ? Math.round(v.bitrate / 1000) + 'kbps' : ''} ${v.source || ''}`.replace(/ +/g, ' ').trim()).join(' | '));
   } else extra.catch(() => {});
   return out;
 }
