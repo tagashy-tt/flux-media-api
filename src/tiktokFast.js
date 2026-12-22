@@ -10,6 +10,7 @@
  *   5. Calidad: primero se usa la página oficial; solo si falla se consultan servicios externos.
  */
 const { itemFromHtml } = require('./tiktokPost');
+const tiktokCore = require('./tiktokCore');
 
 const UA = process.env.TIKTOK_UA || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 const TTL_MS = Number(process.env.TIKTOK_CACHE_SEC || 480) * 1000;
@@ -43,32 +44,8 @@ const cookieHeader = (res) => {
 
 /** Variantes oficiales ordenadas por resolución, FPS y bitrate. Conserva metadatos junto a cada URL. */
 function pickVideoCandidates(item) {
-  const v = item?.video || {};
-  const br = Array.isArray(v.bitrateInfo) ? [...v.bitrateInfo] : [];
-  const dims = (b) => {
-    const a = b.PlayAddr || b.playAddr || b.PlayAddrStruct || b.playAddrStruct || {};
-    const w = Number(a.Width || a.width || b.Width || b.width || b.width || v.width || 0);
-    const h = Number(a.Height || a.height || b.Height || b.height || v.height || 0);
-    const fps = Number(b.FPS || b.fps || b.Fps || a.FPS || 0) || 0;
-    return { width: w, height: h, short: w && h ? Math.min(w, h) : Math.max(w, h), fps };
-  };
-  const cap = () => 120;
-  const ranked = br.map((b) => ({ b, d: dims(b), a: b.PlayAddr || b.playAddr || b.PlayAddrStruct || b.playAddrStruct || {} }))
-    .filter(({ d }) => (!d.short || d.short <= 2160) && (!d.fps || !d.short || d.fps <= cap(d.short)))
-    .sort((x, y) => (y.d.width * y.d.height - x.d.width * x.d.height) ||
-      (y.d.fps - x.d.fps) || ((Number(y.b.Bitrate || y.b.bitrate) || 0) - (Number(x.b.Bitrate || x.b.bitrate) || 0)));
-  const out = [];
-  for (const { b, d, a } of ranked) {
-    const urls = a.UrlList || a.urlList || b.UrlList || b.urlList || [];
-    for (const url of urls) if (isHttp(url)) out.push({ url, ...d, bitrate: Number(b.Bitrate || b.bitrate || 0) || null, codec: b.CodecType || b.codecType || b.codec || null, source: 'bitrateInfo' });
-  }
-  // Los enlaces genéricos se mantienen únicamente como fallback, nunca por delante de bitrateInfo.
-  for (const url of [v.playAddr, v.PlayAddr, v.downloadAddr]) {
-    const value = typeof url === 'string' ? url : null;
-    if (isHttp(value) && !out.some((x) => x.url === value)) out.push({ url: value, width: Number(v.width) || null, height: Number(v.height) || null, fps: null, bitrate: null, codec: null, source: 'generic' });
-  }
-  const seen = new Set();
-  return out.filter((x) => !seen.has(x.url) && seen.add(x.url));
+  // Candidate extraction and ordering are owned by FLUX TIKTOK CORE.
+  return tiktokCore.rankCandidates(tiktokCore.candidates(item));
 }
 
 function pickVideo(item) { return pickVideoCandidates(item).map((x) => x.url); }
