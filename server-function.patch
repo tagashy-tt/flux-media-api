@@ -1,0 +1,123 @@
+--- a/src/server.js
++++ b/src/server.js
+@@ -919,58 +919,93 @@
+ async function downloadTikTokApis(url, type, id) {
+-  let r;
++  // Toby v3 is the HD path used by Yoink; Yoink wraps the same Toby package,
++  // so this is the actual extractor integration rather than a second independent API.
++  let toby = null;
++  try {
++    toby = await require('./tiktokToby').resolve(url);
++    console.log(`[tiktok-toby] ${toby.via} returned ${toby.candidates?.length || 0} video candidates`);
++  } catch (e) {
++    console.warn('[tiktok-toby]', String(e.message).slice(0, 180));
++  }
++
++  let r = null;
+   try { r = await require('./tiktokFast').resolve(url); }
+-  catch (e) { console.warn('[tiktok-fast]', String(e.message).slice(0, 160)); r = await require('./tiktokApis').resolve(url); }
++  catch (fastError) {
++    console.warn('[tiktok-fast]', String(fastError.message).slice(0, 160));
++    try { r = await require('./tiktokApis').resolve(url); }
++    catch (apiError) {
++      if (!toby?.candidates?.length) throw new Error(`${fastError.message} | ${apiError.message}`);
++      console.warn('[tiktok-apis]', String(apiError.message).slice(0, 160));
++    }
++  }
++
+   if (type === 'audio') {
+-    if (!r.music) throw new Error(`${r.via} did not return an audio link`);
++    const music = r?.music || toby?.music;
++    if (!music) throw new Error(`${r?.via || toby?.via || 'TikTok'} did not return an audio link`);
+     const output = path.join(TEMP, `${id}.mp3`);
+-    await saveMedia(r.music, output, AbortSignal.timeout(Math.min(TIMEOUT_MS, 120000)), { Referer: 'https://www.tiktok.com/', ...(r.headers?.Cookie ? { Cookie: r.headers.Cookie } : {}) });
++    await saveMedia(music, output, AbortSignal.timeout(Math.min(TIMEOUT_MS, 120000)), { Referer: 'https://www.tiktok.com/', ...(r?.headers?.Cookie ? { Cookie: r.headers.Cookie } : {}) });
+     return output;
+   }
+ 
+-  // Mantener cada URL unida a su resolución/FPS evita perder la variante 4K al descargar.
++  // Toby HD candidates first, then official page bitrateInfo variants and existing API fallbacks.
++  // All candidates are downloaded unchanged and inspected; ffmpeg is not used to re-encode them.
+   const fast = require('./tiktokFast');
+-  const candidates = typeof fast.pickVideoCandidates === 'function'
++  const legacyCandidates = r && typeof fast.pickVideoCandidates === 'function'
+     ? fast.pickVideoCandidates(r._item || {})
+-    : (r.video || []).map((url) => ({ url, width: null, height: null, fps: null, source: 'legacy' }));
+-  // resolve() publica las URLs ya ordenadas; recuperar sus metadatos de variants.
+-  const enriched = [];
+-  for (const variant of (r.variants || [])) {
+-    for (const mediaUrl of (variant.urls || [])) enriched.push({ url: mediaUrl, width: variant.width, height: variant.height, fps: variant.fps, bitrate: variant.bitrate, source: 'bitrateInfo' });
++    : (r?.video || []).map((mediaUrl) => ({ url: mediaUrl, width: null, height: null, fps: null, source: 'legacy' }));
++  const ordered = [];
++  const seen = new Set();
++  const add = (candidate) => {
++    if (candidate?.url && /^https?:\/\//i.test(candidate.url) && !seen.has(candidate.url)) {
++      seen.add(candidate.url);
++      ordered.push(candidate);
++    }
++  };
++  for (const candidate of (toby?.candidates || [])) add(candidate);
++  for (const variant of (r?.variants || [])) {
++    for (const mediaUrl of (variant.urls || [])) add({ url: mediaUrl, width: variant.width, height: variant.height, fps: variant.fps, bitrate: variant.bitrate, source: 'bitrateInfo' });
+   }
+-  for (const mediaUrl of (r.video || [])) if (!enriched.some((x) => x.url === mediaUrl)) enriched.push({ url: mediaUrl, source: 'fallback' });
+-  const ordered = enriched.length ? enriched : candidates;
+-  if (!ordered.length) throw new Error(`${r.via} did not return a video link`);
++  for (const mediaUrl of (r?.video || [])) add({ url: mediaUrl, source: 'fallback' });
++  if (!ordered.length) for (const candidate of legacyCandidates) add(candidate);
++  if (!ordered.length) throw new Error(`${r?.via || toby?.via || 'TikTok'} did not return a video link`);
+ 
+-  const headers = { Referer: 'https://www.tiktok.com/', ...(r.headers?.Cookie ? { Cookie: r.headers.Cookie } : {}) };
++  const headers = { Referer: 'https://www.tiktok.com/', ...(r?.headers?.Cookie ? { Cookie: r.headers.Cookie } : {}) };
+   const attempts = [];
+   let best = null;
++  const better = (a, b) => !b || a.pixels > b.pixels ||
++    (a.pixels === b.pixels && a.fps > b.fps) ||
++    (a.pixels === b.pixels && a.fps === b.fps && a.bitrate > b.bitrate) ||
++    (a.pixels === b.pixels && a.fps === b.fps && a.bitrate === b.bitrate && a.size > b.size);
++
+   for (let i = 0; i < Math.min(ordered.length, 12); i++) {
+     const candidate = ordered[i];
+     const temp = path.join(TEMP, `${id}-tt-${i}.mp4`);
+     try {
+       await saveMedia(candidate.url, temp, AbortSignal.timeout(Math.min(TIMEOUT_MS, 180000)), headers);
+-      const probe = await runCommand('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,r_frame_rate,codec_name', '-of', 'json', temp], 15000);
+-      const stream = JSON.parse(probe.stdout || '{}').streams?.[0] || {};
++      const probe = await runCommand('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,r_frame_rate,avg_frame_rate,codec_name,bit_rate:format=size,bit_rate,duration', '-of', 'json', temp], 15000);
++      const data = JSON.parse(probe.stdout || '{}');
++      const stream = data.streams?.[0] || {};
++      const format = data.format || {};
+       const width = Number(stream.width) || Number(candidate.width) || 0;
+       const height = Number(stream.height) || Number(candidate.height) || 0;
+-      const fpsParts = String(stream.r_frame_rate || '').split('/').map(Number);
++      const fpsRaw = stream.avg_frame_rate || stream.r_frame_rate || '';
++      const fpsParts = String(fpsRaw).split('/').map(Number);
+       const fps = fpsParts.length === 2 && fpsParts[1] ? fpsParts[0] / fpsParts[1] : Number(candidate.fps) || 0;
+-      const score = width * height * 1000 + fps;
+-      console.log(`[tiktok-quality] candidate=${i + 1}/${ordered.length} declared=${candidate.width || '?'}x${candidate.height || '?'}@${candidate.fps || '?'} actual=${width || '?'}x${height || '?'}@${fps ? fps.toFixed(2) : '?'} codec=${stream.codec_name || '?'} source=${candidate.source || 'url'}`);
+-      if (!best || score > best.score) {
++      const bitrate = Number(stream.bit_rate) || Number(format.bit_rate) || Number(candidate.bitrate) || 0;
++      const size = Number(format.size) || fs.statSync(temp).size;
++      const rank = { pixels: width * height, fps, bitrate, size };
++      console.log(`[tiktok-quality] candidate=${i + 1}/${ordered.length} declared=${candidate.width || '?'}x${candidate.height || '?'}@${candidate.fps || '?'} actual=${width || '?'}x${height || '?'}@${fps ? fps.toFixed(2) : '?'} bitrate=${bitrate || '?'} codec=${stream.codec_name || '?'} source=${candidate.source || 'url'}`);
++      if (better(rank, best?.rank)) {
+         if (best?.file) fs.rmSync(best.file, { force: true });
+-        best = { file: temp, score, width, height, fps };
++        best = { file: temp, rank, width, height, fps, bitrate, size, source: candidate.source || 'url' };
+       } else fs.rmSync(temp, { force: true });
+-      // No seguir descargando si ya se verificó la resolución superior del perfil (2160p).
+-      if (width >= 2160 && fps <= 60.5) break;
+     } catch (e) {
+-      attempts.push(`${candidate.width || '?'}x${candidate.height || '?'}: ${String(e.message).slice(0, 100)}`);
++      attempts.push(`${candidate.source || 'url'} ${candidate.width || '?'}x${candidate.height || '?'}: ${String(e.message).slice(0, 100)}`);
+       fs.rmSync(temp, { force: true });
+     }
+   }
+-  if (!best) throw new Error(`${r.via}: no TikTok variant could be downloaded/probed (${attempts.join(' | ')})`);
++  if (!best) throw new Error(`${r?.via || toby?.via || 'TikTok'}: no TikTok variant could be downloaded/probed (${attempts.join(' | ')})`);
+   const output = path.join(TEMP, `${id}.mp4`);
+   fs.renameSync(best.file, output);
+-  console.log(`[tiktok-quality] selected=${best.width}x${best.height}@${best.fps ? best.fps.toFixed(2) : '?'} verified=true`);
++  console.log(`[tiktok-quality] selected=${best.width}x${best.height}@${best.fps ? best.fps.toFixed(2) : '?'} bitrate=${best.bitrate || '?'} size=${best.size} source=${best.source} verified=true reencoded=false`);
+   return output;
+ }
