@@ -142,6 +142,15 @@ async function fromPage(id, url) {
   console.log(`[tiktok-fast] página ${Date.now() - t0} ms (respuesta ${ttfb} ms, ${Math.round(html.length / 1024)} KB, HTTP ${res.status})${item ? '' : ' · sin datos'}`);
   if (!item) throw new Error(`la página no trae datos (HTTP ${res.status})`);
   const out = normalize(item, { cookie: cookieHeader(res), url: res.url || page });
+  // Accept a direct original CDN URL only if the public response already exposes it.
+  // CDN path tokens are opaque and are never synthesized.
+  const originalResolver = require('./tiktokOriginalResolver');
+  const originalUrl = originalResolver.extractOriginalUrl(html, id);
+  if (originalUrl && !out.video.includes(originalUrl)) {
+    out.video.unshift(originalUrl);
+    out.variants.unshift(originalResolver.toVariant(originalUrl));
+    console.log('[tiktok-original-resolver] direct original CDN candidate found');
+  }
   if (!out.video.length && !out.images.length) throw new Error('el post no trae enlaces de media');
   if (!out.images.length) {
     // Variantes de la API móvil (download_addr / bit_rate): se suman tras las de la página; el descargador elige por ffprobe.
