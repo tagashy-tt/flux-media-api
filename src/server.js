@@ -924,7 +924,7 @@ async function downloadTikTokApis(url, type, id) {
   // the own TikTok resolver. Cookie jar is optional and must be configured as a secret.
   try {
     // tiktokFast ya consultó TikWM en paralelo: no repetir (límite gratuito 1 petición/s ni abrir el navegador dos veces).
-    if ((r.variants || []).some(v => /^(tikwm|tikorgzo)/.test(v.source || ''))) throw new Error('ya consultado en tiktokFast');
+    if ((r.variants || []).some(v => /^(tikwm|tikorgzo)/.test(v.source || ''))) throw Object.assign(new Error('ya consultado en tiktokFast'), { quiet: true });
     const tikwm = await require('./tiktokTikwmOriginal').request(url);
     const existing = new Set((r.variants || []).flatMap(v => v.urls || []));
     const extra = tikwm.variants.filter(v => (v.urls || []).some(u => !existing.has(u)));
@@ -934,7 +934,7 @@ async function downloadTikTokApis(url, type, id) {
       console.log(`[tiktok-tikwm-original] added=${extra.length} original=${extra.some(v => v.original) ? 'sí' : 'no'}`);
     }
   } catch (e) {
-    console.warn('[tiktok-tikwm-original] unavailable:', String(e.message).slice(0, 120));
+    if (!e.quiet) console.warn('[tiktok-tikwm-original] unavailable:', String(e.message).slice(0, 120));
   }
   if (type === 'audio') {
     if (!r.music) throw new Error(`${r.via} did not return an audio link`);
@@ -975,6 +975,11 @@ async function downloadTikTokApis(url, type, id) {
         if (best?.file) fs.rmSync(best.file, { force: true });
         best = { file: temp, actual, width, height, fps, bitrate };
       } else fs.rmSync(temp, { force: true });
+      // El archivo original (TikWM) ya verificado, o un 2160p, no puede ser superado por las demás variantes: no bajar el resto.
+      if (best && best.file === temp && (quality.isOriginal(candidate) || quality.tier(width, height) >= 2160)) {
+        console.log(`[tiktok-quality] corte temprano: ${quality.isOriginal(candidate) ? 'original verificado' : '2160p verificado'}`);
+        break;
+      }
     } catch (e) {
       attempts.push(`${candidate.width || '?'}x${candidate.height || '?'}: ${String(e.message).slice(0, 100)}`);
       fs.rmSync(temp, { force: true });

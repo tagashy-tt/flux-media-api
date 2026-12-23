@@ -38,6 +38,7 @@ function itemsFrom(node) { return igCore.itemsFrom(node); }
 function metaOf(node) { return igCore.metaOf(node); }
 
 /** Motivo que da Instagram cuando no hay items (sin cookies ni tokens). */
+const cause = (e) => { const c = e && e.cause; return c ? ` [${c.code || c.name || ''} ${String(c.message || '').slice(0, 60)}]` : ''; };
 const why = (j) => { const m = j && (j.message || j.status || (j.require_login ? 'require_login' : '')); return m ? ` (${String(m).slice(0, 80)}${j.checkpoint_url || j.challenge ? ' · checkpoint' : ''})` : ` (claves: ${Object.keys(j || {}).slice(0, 6).join(',') || 'vacío'})`; };
 
 async function viaApp(code, ck) {
@@ -141,7 +142,7 @@ async function extract(url, cookies) {
     } catch (e) {
       errs.push(e.message);
       // La API de la app falló (p. ej. "sin items"): probar el endpoint web con la misma sesión antes de rendirse.
-      try { return await viaWeb(code, cookieHeader(cookies)); } catch (e2) { errs.push(e2.message); }
+      try { return await viaWeb(code, cookieHeader(cookies)); } catch (e2) { errs.push(e2.message + cause(e2)); }
     }
   }
   try { return await viaGraphql(code); } catch (e) { errs.push(e.message); }
