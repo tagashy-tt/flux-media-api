@@ -57,6 +57,12 @@ function isAllowedDownload(raw, id) {
   } catch { return false; }
 }
 
+/** Entre los enlaces permitidos: primero _original.mp4; nunca el que dice "con marca de agua". */
+function pickLink(links, id) {
+  const ok = links.filter((l) => isAllowedDownload(l.href, id) && !/with\s+watermark/i.test(l.text));
+  return (ok.find((l) => /_original\.mp4(?:[?#]|$)/i.test(l.href)) || ok[0])?.href || null;
+}
+
 async function request(url, expectedId = videoId(url)) {
   const run = async () => {
     if (!process.env.TIKTOK_TIKWM_BROWSER || /^(off|false|0)$/i.test(process.env.TIKTOK_TIKWM_BROWSER)) {
@@ -95,9 +101,10 @@ async function request(url, expectedId = videoId(url)) {
           const gemini = await geminiDiagnose(title, body);
           throw new Error(`TIKWM_CLOUDFLARE_CHALLENGE: verificación interactiva pendiente. ${gemini.diagnosis}`);
         }
-        href = await page.locator("a:has-text('Watermark')").first().getAttribute('href').catch(() => null);
+        const links = await page.$$eval('a[href]', (as) => as.map((a) => ({ href: a.href, text: a.textContent || '' }))).catch(() => []);
+        href = pickLink(links, expectedId);
         if (href) break;
-        if (/Url parsing is failed|error/i.test(body)) throw new Error('TikWM no pudo procesar el enlace.');
+        if (/Url parsing is failed|Url parse fail/i.test(body)) throw new Error('TikWM no pudo procesar el enlace.');
       }
       if (!href) throw new Error('Tikorgzo: TikWM no mostró el enlace de descarga dentro del tiempo límite.');
       const absolute = new URL(href, PAGE_URL).href;
@@ -113,4 +120,4 @@ async function request(url, expectedId = videoId(url)) {
   return task;
 }
 
-module.exports = { request, geminiDiagnose, isAllowedDownload, cookiePairs, PAGE_URL, getPersistentContext };
+module.exports = { pickLink, request, geminiDiagnose, isAllowedDownload, cookiePairs, PAGE_URL, getPersistentContext };

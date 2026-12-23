@@ -5,7 +5,8 @@
 // An "_original.mp4" URL is treated as original only when TikWM actually returns it.
 const UA = process.env.TIKTOK_TIKWM_UA ||
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36';
-const isHttp = (v) => typeof v === 'string' && /^https?:\/\//i.test(v);
+const DEV_URL = 'https://api.tikwmapi.com/';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function parseNetscapeCookies(text, domain = 'www.tikwm.com') {
   const wanted = String(domain || '').toLowerCase();
@@ -73,6 +74,7 @@ function normalize(j, id, host = 'www.tikwm.com') {
       return u.protocol === 'https:' ? u.href : null;
     } catch { return null; }
   };
+  id = id || (d.id ? String(d.id) : null);
   const original = safeOriginalFrom(j, id);
   const links = [];
   if (original) links.push({ url: original, source: 'tikwm-original-cdn', original: true });
@@ -87,39 +89,75 @@ function normalize(j, id, host = 'www.tikwm.com') {
     author: d.author?.unique_id || '',
     duration: Number(d.duration) || null,
     variants: links.map(x => ({
-      width: null, height: null, fps: null, bitrate: null, codec: null,
+      width: null, height: null, fps: null, codec: null,
+      // Estimación; el valor real se mide luego con ffprobe.
+      bitrate: x.source === 'tikwm-hd' && d.hd_size > 0 && d.duration > 0 ? Math.round(d.hd_size * 8 / d.duration) : null,
       source: x.source, original: x.original, urls: [x.url]
     }))
   };
 }
 
-async function request(url, id, ms = Number(process.env.TIKTOK_TIKWM_MS || 7000)) {
-  const endpoint = process.env.TIKTOK_TIKWM_API || 'https://www.tikwm.com/api/';
-  const target = new URL(endpoint);
-  if (target.protocol !== 'https:') throw new Error('TIKTOK_TIKWM_API debe usar HTTPS');
+/** Con TIKTOK_TIKWM_API_KEY: API de desarrollador; siempre queda la pública como respaldo. */
+function endpoints() {
+  const list = [];
+  const key = process.env.TIKTOK_TIKWM_API_KEY;
+  if (key) list.push({ name: 'developer', url: process.env.TIKTOK_TIKWM_API_URL || DEV_URL, key });
+  list.push({ name: 'public', url: process.env.TIKTOK_TIKWM_API || 'https://www.tikwm.com/api/' });
+  return list;
+}
+
+async function callApi(endpoint, url, id, ms) {
+  const target = new URL(endpoint.url);
+  if (target.protocol !== 'https:') throw new Error('la URL de TikWM debe usar HTTPS');
   target.searchParams.set('url', url);
   target.searchParams.set('hd', '1');
-  const cookie = configuredCookieHeader(target.hostname);
-  const headers = { 'User-Agent': UA, Accept: 'application/json', Referer: 'https://www.tikwm.com/' };
-  if (cookie) headers.Cookie = cookie;
-  try {
-    const res = await fetch(target, { headers, signal: AbortSignal.timeout(ms) });
+  const headers = { 'User-Agent': UA, Accept: 'application/json' };
+  if (endpoint.key) {
+    const rapid = target.hostname.endsWith('.rapidapi.com');
+    headers[process.env.TIKTOK_TIKWM_KEY_HEADER || (rapid ? 'x-rapidapi-key' : 'x-tikwmapi-key')] = endpoint.key;
+    if (rapid) headers['x-rapidapi-host'] = target.hostname;
+  } else {
+    headers.Referer = 'https://www.tikwm.com/';
+    const cookie = configuredCookieHeader(target.hostname);
+    if (cookie) headers.Cookie = cookie;
+  }
+  for (let attempt = 0; ; attempt++) {
+    // redirect 'error': la clave nunca debe reenviarse a otro host.
+    const res = await fetch(target, { headers, redirect: endpoint.key ? 'error' : 'follow', signal: AbortSignal.timeout(ms) });
+    const data = res.ok ? await res.json() : null;
+    const limited = res.status === 429 || /limit/i.test(data?.code !== 0 ? String(data?.msg) : '');
+    if (limited && attempt === 0) { await sleep(1200); continue; }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    const result = normalize(data, id || videoId(url), target.hostname);
-    const original = result.variants.some(v => v.original);
-    console.log(`[tiktok-tikwm-original] API OK original=${original ? 'sí' : 'no'} variants=${result.variants.length}`);
-    return result;
-  } catch (apiError) {
-    console.warn(`[tiktok-tikwm-original] API unavailable: ${String(apiError.message).slice(0, 100)}; trying Tikorgzo browser`);
-    try {
-      const result = await require('./tiktokTikorgzo').request(url, id || videoId(url));
-      console.log(`[tiktok-tikorgzo] OK variants=${result.variants.length}`);
-      return result;
-    } catch (browserError) {
-      throw new Error(`TikWM API: ${String(apiError.message).slice(0, 100)}; Tikorgzo: ${String(browserError.message).slice(0, 180)}`);
-    }
+    // Los enlaces relativos de la API de desarrollador apuntan a tikwm.com.
+    const host = endpoint.key ? 'www.tikwm.com' : target.hostname;
+    return normalize(data, id, host);
   }
 }
 
-module.exports = { request, normalize, safeOriginalFrom, videoId, parseNetscapeCookies, configuredCookieHeader };
+async function request(url, id, ms = Number(process.env.TIKTOK_TIKWM_MS || 7000)) {
+  id = id || videoId(url);
+  const errors = [];
+  for (const endpoint of endpoints()) {
+    try {
+      const result = await callApi(endpoint, url, id, ms);
+      const original = result.variants.some(v => v.original);
+      console.log(`[tiktok-tikwm-original] ${endpoint.name} OK original=${original ? 'sí' : 'no'} variants=${result.variants.length}`);
+      if (!original && /^(on|true|1)$/i.test(process.env.TIKTOK_TIKWM_BROWSER || '')) {
+        try {
+          const extra = await require('./tiktokTikorgzo').request(url, id || result.id);
+          result.variants.unshift(...extra.variants);
+        } catch (e) { console.warn(`[tiktok-tikorgzo] ${String(e.message).slice(0, 120)}`); }
+      }
+      return result;
+    } catch (e) { errors.push(`${endpoint.name}: ${String(e.message).slice(0, 100)}`); }
+  }
+  try {
+    const fallback = await require('./tiktokTikorgzo').request(url, id);
+    console.log(`[tiktok-tikorgzo] OK variants=${fallback.variants.length}`);
+    return fallback;
+  } catch (e) {
+    throw new Error(`TikWM ${errors.join(' | ')}; Tikorgzo: ${String(e.message).slice(0, 180)}`);
+  }
+}
+
+module.exports = { request, normalize, safeOriginalFrom, videoId, parseNetscapeCookies, configuredCookieHeader, endpoints };

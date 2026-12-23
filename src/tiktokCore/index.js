@@ -1,4 +1,5 @@
 'use strict';
+const quality = require('../tiktokQuality');
 
 /**
  * FLUX TIKTOK CORE — first-party public-page data engine.
@@ -69,8 +70,6 @@ function candidates(item) {
   return list;
 }
 
-const resolution = (candidate) => (Number(candidate.width) || 0) * (Number(candidate.height) || 0);
-
 function rankCandidates(input, options = {}) {
   const maxShortSide = Number(options.maxShortSide || 2160);
   const maxFps = Number(options.maxFps || 120);
@@ -81,11 +80,12 @@ function rankCandidates(input, options = {}) {
     const fps = Number(candidate.fps) || 0;
     if (shortSide > maxShortSide || (fps > maxFps && shortSide > 0)) continue;
     const previous = unique.get(candidate.url);
-    if (!previous || resolution(candidate) > resolution(previous)) unique.set(candidate.url, candidate);
+    if (!previous) { unique.set(candidate.url, candidate); continue; }
+    const merged = { ...previous };
+    for (const [k, v] of Object.entries(candidate)) if (v && (!merged[k] || (typeof v === 'number' && v > merged[k]))) merged[k] = v;
+    unique.set(candidate.url, merged);
   }
-  return [...unique.values()].sort((a, b) => resolution(b) - resolution(a) ||
-    (Number(b.fps) || 0) - (Number(a.fps) || 0) ||
-    (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0));
+  return [...unique.values()].sort(quality.compare);
 }
 
 function normalize(item, pageUrl, cookie = '') {

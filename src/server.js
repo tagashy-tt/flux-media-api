@@ -939,7 +939,7 @@ async function downloadTikTokApis(url, type, id) {
   if (type === 'audio') {
     if (!r.music) throw new Error(`${r.via} did not return an audio link`);
     const output = path.join(TEMP, `${id}.mp3`);
-    await saveMedia(r.music, output, AbortSignal.timeout(Math.min(TIMEOUT_MS, 120000)), { Referer: 'https://www.tiktok.com/', ...(r.headers?.Cookie ? { Cookie: r.headers.Cookie } : {}) });
+    await saveMedia(r.music, output, AbortSignal.timeout(Math.min(TIMEOUT_MS, 120000)), require('./tiktokQuality').headersFor(r.music, { Referer: 'https://www.tiktok.com/', ...r.headers }));
     return output;
   }
 
@@ -954,7 +954,8 @@ async function downloadTikTokApis(url, type, id) {
     for (const mediaUrl of (variant.urls || [])) enriched.push({ url: mediaUrl, width: variant.width, height: variant.height, fps: variant.fps, bitrate: variant.bitrate, source: variant.source || 'bitrateInfo' });
   }
   for (const mediaUrl of (r.video || [])) if (!enriched.some((x) => x.url === mediaUrl)) enriched.push({ url: mediaUrl, source: 'fallback' });
-  const ordered = enriched.length ? enriched : candidates;
+  const quality = require('./tiktokQuality');
+  const ordered = quality.downloadOrder(enriched.length ? enriched : candidates);
   if (!ordered.length) throw new Error(`${r.via} did not return a video link`);
 
   const headers = { Referer: 'https://www.tiktok.com/', ...(r.headers?.Cookie ? { Cookie: r.headers.Cookie } : {}) };
@@ -964,21 +965,15 @@ async function downloadTikTokApis(url, type, id) {
     const candidate = ordered[i];
     const temp = path.join(TEMP, `${id}-tt-${i}.mp4`);
     try {
-      await saveMedia(candidate.url, temp, AbortSignal.timeout(Math.min(TIMEOUT_MS, 180000)), headers);
-      const probe = await runCommand('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,r_frame_rate,codec_name,bit_rate:format=bit_rate', '-of', 'json', temp], 15000);
+      await saveMedia(candidate.url, temp, AbortSignal.timeout(Math.min(TIMEOUT_MS, 180000)), quality.headersFor(candidate.url, headers));
+      const probe = await runCommand('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,avg_frame_rate,r_frame_rate,codec_name,bit_rate:format=bit_rate,duration', '-of', 'json', temp], 15000);
       const probeData = JSON.parse(probe.stdout || '{}');
-      const stream = probeData.streams?.[0] || {};
-      const width = Number(stream.width) || Number(candidate.width) || 0;
-      const height = Number(stream.height) || Number(candidate.height) || 0;
-      const fpsParts = String(stream.r_frame_rate || '').split('/').map(Number);
-      const fps = fpsParts.length === 2 && fpsParts[1] ? fpsParts[0] / fpsParts[1] : Number(candidate.fps) || 0;
-      const bitrate = Number(stream.bit_rate || probeData.format?.bit_rate || candidate.bitrate) || 0;
-      const score = [width * height, fps, bitrate];
-      const better = !best || score.some((v, n) => v > best.score[n] && score.slice(0, n).every((x, j) => x === best.score[j]));
-      console.log(`[tiktok-quality] candidate=${i + 1}/${ordered.length} declared=${candidate.width || '?'}x${candidate.height || '?'}@${candidate.fps || '?'} actual=${width || '?'}x${height || '?'}@${fps ? fps.toFixed(2) : '?'} bitrate=${bitrate || '?'} codec=${stream.codec_name || '?'} source=${candidate.source || 'url'}`);
-      if (better) {
+      const actual = quality.fromProbe(probeData, fs.statSync(temp).size, candidate);
+      const { width, height, fps, bitrate } = actual;
+      console.log(`[tiktok-quality] candidate=${i + 1}/${ordered.length} declared=${candidate.width || '?'}x${candidate.height || '?'}@${candidate.fps || '?'} actual=${width || '?'}x${height || '?'}@${fps ? fps.toFixed(2) : '?'} bitrate=${bitrate || '?'} codec=${actual.codec || '?'} source=${candidate.source || 'url'}`);
+      if (!best || quality.compare(actual, best.actual) < 0) {
         if (best?.file) fs.rmSync(best.file, { force: true });
-        best = { file: temp, score, width, height, fps, bitrate };
+        best = { file: temp, actual, width, height, fps, bitrate };
       } else fs.rmSync(temp, { force: true });
     } catch (e) {
       attempts.push(`${candidate.width || '?'}x${candidate.height || '?'}: ${String(e.message).slice(0, 100)}`);
@@ -1122,6 +1117,7 @@ async function downloadMedia(url, platform, type, quality, id, cookies, maxMB, r
 }
 
 app.get('/api/v1/health', (_req, res) => res.json({
+  tikwmDeveloperApi: Boolean(process.env.TIKTOK_TIKWM_API_KEY),
   ok: true,
   service: 'flux-media-api',
   version: '1.4.8',
@@ -1331,12 +1327,15 @@ app.get('/api/v1/tiktok/download', auth, async (req, res) => {
     const type = String(req.query.type || 'video').toLowerCase();
     const idx = Math.max(1, Number(req.query.index) || 1);
     const r = await require('./tiktokFast').resolve(url);
-    const links = type === 'audio' ? [r.music].filter(Boolean) : type === 'image' ? [r.images[idx - 1]].filter(Boolean) : r.video;
+    const quality = require('./tiktokQuality');
+    const ranked = quality.downloadOrder((r.variants || []).flatMap(v => (v.urls || []).map(u => ({ ...v, url: u }))));
+    const links = type === 'audio' ? [r.music].filter(Boolean) : type === 'image' ? [r.images[idx - 1]].filter(Boolean)
+      : [...new Set([...ranked.map(c => c.url), ...r.video])];
     if (!links.length) return res.status(404).json({ ok: false, error: `This post has no ${type}` });
     let lastError = 'unknown';
     for (const link of links.slice(0, 3)) {
       try {
-        const up = await fetch(link, { redirect: 'follow', headers: { 'User-Agent': UA, ...r.headers }, signal: AbortSignal.timeout(Math.min(TIMEOUT_MS, 120000)) });
+        const up = await fetch(link, { redirect: 'follow', headers: { 'User-Agent': UA, ...quality.headersFor(link, r.headers) }, signal: AbortSignal.timeout(Math.min(TIMEOUT_MS, 120000)) });
         const ct = String(up.headers.get('content-type') || '');
         if (!up.ok || !up.body || /text\/html|application\/json/i.test(ct)) { lastError = `HTTP ${up.status}`; continue; }
         const ext = type === 'audio' ? 'mp3' : type === 'image' ? 'jpg' : 'mp4';
