@@ -55,7 +55,7 @@ function candidates(aw) {
     const w = Number(addr.width || v.width) || null; const h = Number(addr.height || v.height) || null;
     for (const url of (addr.url_list || [])) if (isHttp(url)) out.push({ url, width: w, height: h, fps: null, bitrate: null, codec: null, ...extra });
   };
-  for (const b of (v.bit_rate || [])) add(b.play_addr, { bitrate: Number(b.bit_rate) || null, codec: b.is_h265 ? 'h265' : 'h264', source: 'mobile-bit_rate' });
+  for (const b of (v.bit_rate || [])) add(b.play_addr, { fps: Number(b.fps || b.FPS || b.frame_rate || b.frameRate) || null, bitrate: Number(b.bit_rate) || null, codec: b.is_h265 ? 'h265' : 'h264', gear: b.gear_name || b.gearName || null, source: 'mobile-bit_rate' });
   add(v.download_addr, { source: 'mobile-download_addr' });
   add(v.play_addr_h264, { codec: 'h264', source: 'mobile-play_addr' });
   add(v.play_addr_bytevc1, { codec: 'h265', source: 'mobile-play_addr' });

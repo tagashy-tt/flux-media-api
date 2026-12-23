@@ -949,20 +949,21 @@ async function downloadTikTokApis(url, type, id) {
     const temp = path.join(TEMP, `${id}-tt-${i}.mp4`);
     try {
       await saveMedia(candidate.url, temp, AbortSignal.timeout(Math.min(TIMEOUT_MS, 180000)), headers);
-      const probe = await runCommand('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,r_frame_rate,codec_name', '-of', 'json', temp], 15000);
+      const probe = await runCommand('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,r_frame_rate,codec_name,bit_rate:format=bit_rate', '-of', 'json', temp], 15000);
       const stream = JSON.parse(probe.stdout || '{}').streams?.[0] || {};
       const width = Number(stream.width) || Number(candidate.width) || 0;
       const height = Number(stream.height) || Number(candidate.height) || 0;
       const fpsParts = String(stream.r_frame_rate || '').split('/').map(Number);
       const fps = fpsParts.length === 2 && fpsParts[1] ? fpsParts[0] / fpsParts[1] : Number(candidate.fps) || 0;
-      const score = width * height * 1000 + fps;
-      console.log(`[tiktok-quality] candidate=${i + 1}/${ordered.length} declared=${candidate.width || '?'}x${candidate.height || '?'}@${candidate.fps || '?'} actual=${width || '?'}x${height || '?'}@${fps ? fps.toFixed(2) : '?'} codec=${stream.codec_name || '?'} source=${candidate.source || 'url'}`);
-      if (!best || score > best.score) {
+      const bitrate = Number(stream.bit_rate || JSON.parse(probe.stdout || '{}').format?.bit_rate || candidate.bitrate) || 0;
+      const pixelArea = width * height;
+      const score = [pixelArea, fps, bitrate];
+      const better = !best || score.some((v, n) => v > best.score[n] && score.slice(0, n).every((x, j) => x === best.score[j]));
+      console.log(`[tiktok-quality] candidate=${i + 1}/${ordered.length} declared=${candidate.width || '?'}x${candidate.height || '?'}@${candidate.fps || '?'} actual=${width || '?'}x${height || '?'}@${fps ? fps.toFixed(2) : '?'} bitrate=${bitrate || '?'} codec=${stream.codec_name || '?'} source=${candidate.source || 'url'}`);
+      if (better) {
         if (best?.file) fs.rmSync(best.file, { force: true });
-        best = { file: temp, score, width, height, fps };
+        best = { file: temp, score, width, height, fps, bitrate };
       } else fs.rmSync(temp, { force: true });
-      // No seguir descargando si ya se verificó la resolución superior del perfil (2160p).
-      if (width >= 2160 && fps <= 60.5) break;
     } catch (e) {
       attempts.push(`${candidate.width || '?'}x${candidate.height || '?'}: ${String(e.message).slice(0, 100)}`);
       fs.rmSync(temp, { force: true });
