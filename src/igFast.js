@@ -45,8 +45,9 @@ async function viaApp(code, ck) {
   const id = mediaId(code);
   const r = await fetch(`https://i.instagram.com/api/v1/media/${id}/info/`, {
     headers: { 'User-Agent': UA_APP, 'X-IG-App-ID': APP_ID, 'X-CSRFToken': ck.csrf, Cookie: ck.cookie, 'Accept-Language': 'en-US', 'X-IG-Capabilities': '3brTvx0=', 'X-IG-Connection-Type': 'WIFI', 'X-IG-Bandwidth-Speed-KBPS': '12000.000', 'X-IG-Bandwidth-TotalBytes-B': '9000000', 'X-IG-Bandwidth-TotalTime-MS': '800', 'X-IG-App-Locale': 'en_US', 'X-IG-Device-Locale': 'en_US' },
-    signal: AbortSignal.timeout(12000)
+    redirect: 'manual', signal: AbortSignal.timeout(12000)
   });
+  if (r.status >= 300 && r.status < 400) throw new Error('ig-api redirige a login (sesión vencida)');
   if (r.status === 401 || r.status === 403) throw new Error(`ig-api ${r.status} (sesión inválida o bloqueada)`);
   if (!r.ok) throw new Error(`ig-api HTTP ${r.status}`);
   const j = await r.json().catch(() => ({}));
@@ -63,8 +64,9 @@ async function viaWeb(code, ck) {
   const id = mediaId(code);
   const r = await fetch(`https://www.instagram.com/api/v1/media/${id}/info/`, {
     headers: { 'User-Agent': UA_WEB, 'X-IG-App-ID': APP_ID, 'X-CSRFToken': ck.csrf, 'X-Requested-With': 'XMLHttpRequest', Cookie: ck.cookie, Referer: `https://www.instagram.com/p/${code}/`, 'Accept-Language': 'en-US,en;q=0.9' },
-    signal: AbortSignal.timeout(12000)
+    redirect: 'manual', signal: AbortSignal.timeout(12000)
   });
+  if (r.status >= 300 && r.status < 400) throw new Error('ig-web redirige a login (sesión vencida)');
   if (!r.ok) throw new Error(`ig-web HTTP ${r.status}`);
   const j = await r.json().catch(() => ({}));
   const node = j.items?.[0];
