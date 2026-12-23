@@ -920,6 +920,22 @@ async function downloadTikTokApis(url, type, id) {
   let r;
   try { r = await require('./tiktokFast').resolve(url); }
   catch (e) { console.warn('[tiktok-fast]', String(e.message).slice(0, 160)); r = await require('./tiktokApis').resolve(url); }
+  // Permanent independent TikWM provider: append its candidates without replacing
+  // the own TikTok resolver. Cookie jar is optional and must be configured as a secret.
+  try {
+    // tiktokFast ya consultó TikWM en paralelo: no repetir (límite gratuito 1 petición/s ni abrir el navegador dos veces).
+    if ((r.variants || []).some(v => /^(tikwm|tikorgzo)/.test(v.source || ''))) throw new Error('ya consultado en tiktokFast');
+    const tikwm = await require('./tiktokTikwmOriginal').request(url);
+    const existing = new Set((r.variants || []).flatMap(v => v.urls || []));
+    const extra = tikwm.variants.filter(v => (v.urls || []).some(u => !existing.has(u)));
+    if (extra.length) {
+      r.variants = [...(r.variants || []), ...extra];
+      r.video = [...(r.video || []), ...extra.flatMap(v => v.urls || [])];
+      console.log(`[tiktok-tikwm-original] added=${extra.length} original=${extra.some(v => v.original) ? 'sí' : 'no'}`);
+    }
+  } catch (e) {
+    console.warn('[tiktok-tikwm-original] unavailable:', String(e.message).slice(0, 120));
+  }
   if (type === 'audio') {
     if (!r.music) throw new Error(`${r.via} did not return an audio link`);
     const output = path.join(TEMP, `${id}.mp3`);
@@ -950,14 +966,14 @@ async function downloadTikTokApis(url, type, id) {
     try {
       await saveMedia(candidate.url, temp, AbortSignal.timeout(Math.min(TIMEOUT_MS, 180000)), headers);
       const probe = await runCommand('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,r_frame_rate,codec_name,bit_rate:format=bit_rate', '-of', 'json', temp], 15000);
-      const stream = JSON.parse(probe.stdout || '{}').streams?.[0] || {};
+      const probeData = JSON.parse(probe.stdout || '{}');
+      const stream = probeData.streams?.[0] || {};
       const width = Number(stream.width) || Number(candidate.width) || 0;
       const height = Number(stream.height) || Number(candidate.height) || 0;
       const fpsParts = String(stream.r_frame_rate || '').split('/').map(Number);
       const fps = fpsParts.length === 2 && fpsParts[1] ? fpsParts[0] / fpsParts[1] : Number(candidate.fps) || 0;
-      const bitrate = Number(stream.bit_rate || JSON.parse(probe.stdout || '{}').format?.bit_rate || candidate.bitrate) || 0;
-      const pixelArea = width * height;
-      const score = [pixelArea, fps, bitrate];
+      const bitrate = Number(stream.bit_rate || probeData.format?.bit_rate || candidate.bitrate) || 0;
+      const score = [width * height, fps, bitrate];
       const better = !best || score.some((v, n) => v > best.score[n] && score.slice(0, n).every((x, j) => x === best.score[j]));
       console.log(`[tiktok-quality] candidate=${i + 1}/${ordered.length} declared=${candidate.width || '?'}x${candidate.height || '?'}@${candidate.fps || '?'} actual=${width || '?'}x${height || '?'}@${fps ? fps.toFixed(2) : '?'} bitrate=${bitrate || '?'} codec=${stream.codec_name || '?'} source=${candidate.source || 'url'}`);
       if (better) {
@@ -1075,8 +1091,8 @@ async function downloadMedia(url, platform, type, quality, id, cookies, maxMB, r
     engines.push(['instagram-embed', async () =>
       downloadInstagramItems(await instagramEmbedItems(url), type, id)]);
   } else if (platform === 'tiktok') {
-    // TikTok: primero el extractor propio (elige el mayor bitrate de la página oficial);
-    // yt-dlp y los servicios externos quedan como respaldo, no como carrera de menor calidad.
+    // TikTok: Core propio + proveedor TikWM persistente como fuente adicional de variantes;
+    // cada archivo se valida con FFprobe y se elige por resolución, FPS y bitrate reales.
     engines.unshift(['tiktok-original', () => downloadTikTokApis(url, type, id)]);
     engines.push(['cobalt', () => downloadWithCobalt(url, type, quality, id)]);
   } else if (platform === 'other' && !isKnownHost(url)) {
@@ -1108,7 +1124,7 @@ async function downloadMedia(url, platform, type, quality, id, cookies, maxMB, r
 app.get('/api/v1/health', (_req, res) => res.json({
   ok: true,
   service: 'flux-media-api',
-  version: '1.4.4',
+  version: '1.4.8',
   ytDlp: 'managed by container',
   galleryDl: 'managed by container',
   cobaltFallback: cobaltInstances().length > 0,

@@ -1,6 +1,6 @@
 {
   "name": "flux-media-api",
-  "version": "1.4.5",
+  "version": "1.4.8",
   "private": true,
   "description": "Private media extraction API for Flux Bot and TAY WhatsApp Bot",
   "main": "src/server.js",
