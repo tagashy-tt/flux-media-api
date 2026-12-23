@@ -68,9 +68,14 @@ async function viaWeb(code, ck) {
   });
   if (r.status >= 300 && r.status < 400) throw new Error('ig-web redirige a login (sesión vencida)');
   if (!r.ok) throw new Error(`ig-web HTTP ${r.status}`);
-  const j = await r.json().catch(() => ({}));
+  const raw = await r.text();
+  let j = {}; try { j = JSON.parse(raw); } catch { /* no es JSON */ }
   const node = j.items?.[0];
-  if (!node) throw new Error('ig-web sin items' + why(j));
+  if (!node) {
+    const ct = String(r.headers.get('content-type') || '').split(';')[0];
+    const kind = /<html|<!doctype/i.test(raw) ? `HTML${/login|challenge|checkpoint/i.test(raw) ? ' con login/challenge' : ''}` : (raw ? 'JSON sin items' : 'vacío');
+    throw new Error(`ig-web sin items [HTTP ${r.status} ${ct} ${kind}, ${raw.length}B]` + why(j));
+  }
   const items = itemsFrom(node);
   if (!items.length) throw new Error('ig-web sin medios');
   items.meta = metaOf(node);
