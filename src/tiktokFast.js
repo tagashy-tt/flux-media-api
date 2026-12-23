@@ -92,6 +92,21 @@ async function webApiVariants(id, ms = Number(process.env.TIKTOK_WEBAPI_MS || 25
   } catch (e) { console.log(`[tiktok-webapi] ${String(e.message).slice(0, 80)}`); return []; }
 }
 
+/** tikwm (hdplay) como candidato extra verificado por ffprobe: nunca sustituye a una variante nativa mejor. TIKTOK_TIKWM_EXTRA=0 lo apaga. */
+async function tikwmVariants(url, ms = Number(process.env.TIKTOK_TIKWM_MS || 4000)) {
+  if (process.env.TIKTOK_TIKWM_EXTRA === '0') return [];
+  try {
+    const res = await fetch(`https://www.tikwm.com/api/?url=${encodeURIComponent(url)}&hd=1`, { headers: { 'User-Agent': UA, Accept: 'application/json' }, signal: AbortSignal.timeout(ms) });
+    const j = await res.json().catch(() => null);
+    const d = j?.code === 0 ? j.data : null;
+    if (!d) { console.log(`[tiktok-tikwm] sin datos (HTTP ${res.status}${j?.msg ? ' ' + String(j.msg).slice(0, 40) : ''})`); return []; }
+    const abs = (u) => (typeof u === 'string' && u.startsWith('/') ? `https://www.tikwm.com${u}` : u);
+    const hd = abs(d.hdplay);
+    console.log(`[tiktok-tikwm] hdplay=${isHttp(hd) ? 'sí' : 'no'} hd_size=${d.hd_size ?? '?'} size=${d.size ?? '?'} play=${isHttp(abs(d.play)) ? 'sí' : 'no'}`);
+    return isHttp(hd) ? [{ width: null, height: null, fps: null, bitrate: null, codec: null, source: 'tikwm-hd', urls: [hd] }] : [];
+  } catch (e) { console.log(`[tiktok-tikwm] ${String(e.message).slice(0, 80)}`); return []; }
+}
+
 function variantsOf(item, source) {
   if (!item || item.imagePost) return [];
   const g = new Map();
@@ -106,7 +121,7 @@ function variantsOf(item, source) {
 async function fromPage(id, url) {
   const t0 = Date.now();
   const page = /\/@[^/]+\/(video|photo)\//.test(url) ? url.split('?')[0] : `https://www.tiktok.com/@_/video/${id}`;
-  const extra = Promise.all([require('./tiktokOriginal').extraVariants(id), webApiVariants(id)]).then((a) => a.flat()); // en paralelo con la página; nunca lanza
+  const extra = Promise.all([require('./tiktokOriginal').extraVariants(id), webApiVariants(id), tikwmVariants(url)]).then((a) => a.flat()); // en paralelo con la página; nunca lanza
   const res = await fetch(page, {
     headers: { 'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9', Accept: 'text/html,application/xhtml+xml', 'Accept-Encoding': 'gzip, deflate, br' },
     redirect: 'follow', signal: AbortSignal.timeout(8000),
@@ -183,4 +198,4 @@ async function resolve(url) {
 
 const forget = (url) => { const id = idIn(url); if (id) cache.delete(id); };
 
-module.exports = { variantsOf, webApiVariants, resolve, resolveId, pickVideo, pickVideoCandidates, normalize, forget, _cache: cache };
+module.exports = { tikwmVariants, variantsOf, webApiVariants, resolve, resolveId, pickVideo, pickVideoCandidates, normalize, forget, _cache: cache };
