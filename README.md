@@ -1,86 +1,383 @@
-# Flux Media API v1.4.4
+# Flux Media API
 
-Private extraction API intended to be shared by Flux Bot and TAY WhatsApp Bot.
+**An open-source media integration API by TGS Studio.**
 
-## Deploy to Railway
+Flux Media API is a self-hostable Node.js service that provides a unified interface for media extraction, downloads, search, and content identification.
 
-1. Create a **private** GitHub repository, e.g. `flux-media-api`.
-2. Upload the contents of this ZIP to the repository root (not the ZIP itself).
-3. In Railway, create a new project/service from that repository.
-4. Railway detects `Dockerfile`; deploy.
-5. Add variables in Railway:
-   - `FLUX_API_KEY`: long random secret used only by Flux Bot.
-   - `WHATSAPP_API_KEY`: a different long random secret used only by WhatsApp.
-   - Optional `BINOX_API_KEY`: separate secret for Binox's own server. On that server it goes in `WHATSAPP_API_KEY`, together with `FLUX_MEDIA_API_URL`. Delete the variable here to revoke access.
-   - Optional `YT_COOKIES_B64` and `IG_COOKIES_B64`: base64-encoded Netscape cookie files, only if you are authorized to use those sessions. Do not commit cookie files.
-   - Optional `MAX_DOWNLOAD_MB=1024`, `DOWNLOAD_TIMEOUT_SEC=240`, `MAX_CONCURRENT_DOWNLOADS=2`.
-6. Generate a Railway public domain.
-7. Test `https://YOUR-DOMAIN/api/v1/health` (health is intentionally public and contains no secrets).
+It is designed for server-side integrations, including projects such as **Flux Bot** and **TAY WhatsApp Bot**.
 
-Generate keys locally with:
-`openssl rand -hex 32`
+The source code is licensed under the **Apache License 2.0**.
 
-To encode a Netscape cookie file locally:
-`base64 -w 0 cookies.txt`
-Do not paste cookie contents into chat, GitHub, or source files. Store only the resulting value in Railway Variables. Rotate/revoke any session cookies that were previously exposed in archives or screenshots.
+> **Important:** This project is intended for legitimate and authorized use. Only process content you own or have permission to access. Users and operators are responsible for complying with applicable laws and third-party platform terms.
 
-## Endpoints
+---
 
-All endpoints except health require `x-api-key`.
+## Table of Contents
 
-- `GET /api/v1/health`
-- `GET /api/v1/capabilities`
-- `GET /api/v1/extract?url=<encoded-url>`
-- `GET /api/youtube/download?url=<encoded-url>&type=video&quality=1080`
-- `GET /api/v1/download?url=<encoded-url>&type=video`
-- `POST /api/v1/download` JSON `{ "url": "...", "type": "video" }`
-- `GET /api/v1/search?q=<name>&type=anime|manga|manhwa|manhua|series|movie`
-- `POST /api/v1/identify?type=anime|manga&origin=Manhwa|Manhua&only=SauceNAO,IQDB` with the image, sticker, GIF or video as the request body
+- [Features](#features)
+- [API Overview](#api-overview)
+- [Authentication](#authentication)
+- [Configuration](#configuration)
+- [Deployment with Railway](#deployment-with-railway)
+- [Integrations](#integrations)
+- [Search and Identification](#search-and-identification)
+- [Media Quality and Processing](#media-quality-and-processing)
+- [Security](#security)
+- [Limitations](#limitations)
+- [Contributing](#contributing)
+- [License](#license)
 
-## Search
+---
 
-Both search endpoints are SFW by default. `adult=1` adds 18+ results and `adult=only` returns only those, for the keys in
-`ADULT_CLIENTS` (default `flux`). 18+ results are text only (no image or preview) and anything involving minors is always discarded.
+## Features
 
-- `search` → `{ ok, type, results: [card] }`.
-- `identify` → `{ ok, match, guess, possible: [card], engines, lensUsed, errors }`. `match` is a reliable scene result; `possible` are catalog-confirmed candidates from the backup engines.
-- Optional variables: `SAUCENAO_KEY`, `SERPAPI_KEY` (Google Lens), `TMDB_KEY`, `TRACEMOE_KEY`.
-- `LENS_CLIENTS` (default `flux,whatsapp`): which API keys may spend Google Lens searches. Add `binox` to allow his server.
-- Optional `MAX_CONCURRENT_SEARCHES=3`, `MAX_SEARCH_UPLOAD_MB=40`.
+- Unified API for supported media extraction and download workflows.
+- Video and audio download responses.
+- Dedicated API capability discovery endpoint.
+- Search across supported anime, manga, manhwa, manhua, series, and movie categories.
+- Image, sticker, GIF, and video identification workflows.
+- API-key authentication for protected endpoints.
+- Configurable file-size, timeout, and concurrency limits.
+- Optional integrations with external search and identification providers.
+- Self-hosting support, including Railway deployments.
+- Designed for integration with Discord bots, WhatsApp bots, and other backend services.
 
-`quality` is optional. If omitted, the API uses `best`: highest-quality video/audio streams exposed by the source, without a 1080p cap or video re-encoding. `maxmb=<size>` is an explicit size compromise and can select a lower-quality source; omit it for original-quality mode. Container remuxing may occur when separate audio/video streams must be combined, but the video/audio streams are copied rather than re-encoded.
+**Note:** Feature availability depends on the deployed version, provider configuration, source platform availability, and network conditions. Not every URL or provider is guaranteed to work.
 
-Downloads are streamed as binary. `type=audio` returns MP3; `type=video` preserves the best available source/container where possible. The platform may itself have transcoded the uploaded media: this API cannot recover a creator's camera-original file if the platform does not expose it. The `/api/youtube/download` route is kept compatible with the current TAY WhatsApp `anydl.js` integration (`x-api-key`, `url`, `type`, `quality`).
+---
 
-## Connect TAY WhatsApp Bot
+## API Overview
 
-Set:
-- `YT_API_URL=https://YOUR-DOMAIN`
-- `YT_API_KEY=<WHATSAPP_API_KEY>`
+Set your deployment URL as the API base URL:
 
-Current WhatsApp code uses this endpoint for YouTube only. To enable Instagram and other supported platforms through this API, its `anydl.js` integration must be extended to call `/api/v1/download` for those URLs too. That change is deliberately not made in this API ZIP.
+```text
+https://YOUR-DOMAIN
+```
 
-## Connect Flux Bot
+### Available Endpoints
 
-Set:
-- `FLUX_MEDIA_API_URL=https://YOUR-DOMAIN`
-- `FLUX_MEDIA_API_KEY=<FLUX_API_KEY>`
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/api/v1/health` | Public health check |
+| GET | `/api/v1/capabilities` | Lists available API capabilities |
+| GET | `/api/v1/extract?url=<encoded-url>` | Extracts media information |
+| GET | `/api/v1/download?url=<encoded-url>&type=video` | Downloads supported media |
+| POST | `/api/v1/download` | Downloads media using a JSON request |
+| GET | `/api/youtube/download?url=<encoded-url>&type=video&quality=1080` | Backward-compatible YouTube download route |
+| GET | `/api/v1/search?q=<name>&type=<category>` | Searches supported catalog categories |
+| POST | `/api/v1/identify` | Identifies submitted visual media |
 
-The supplied Flux v4.3 ZIP does not yet contain a client for this API. Add a small client in its download path, preserving existing local yt-dlp/Cobalt/Instagram fallbacks. Do not replace existing routes until the API has been tested.
+Check `/api/v1/capabilities` on your deployment to discover the functionality available in that version.
 
-## Notes and limitations
+### Download Request
 
-- Instagram: public posts are read **without a login** first (yt-dlp with curl-cffi, then gallery-dl). The `IG_COOKIES_B64` session is only used when those fail, so it lasts longer. `IG_PROBE_URL` (optional, comma separated public links) logs at boot which methods work.
+Example JSON body:
 
-- This service does not guarantee that every URL will work. Platform changes, access controls, rate limits, age/region restrictions, invalid cookies, and datacenter IP reputation can prevent extraction.
-- Use it only for content you own or are authorized to download, and in accordance with platform terms and applicable law.
-- Cookie authentication is optional and must use valid sessions. Cookies are never bundled in this repository.
-- Temporary files live in `/tmp`; Railway ephemeral storage is not persistent. This API streams and removes each file after response.
-- The API uses a bounded number of concurrent downloads and a maximum file size.
-- `MAX_DOWNLOAD_MB` is a file-size safety ceiling, not a data-plan quota.
-- Do not expose API keys in public client apps. Keep them only in server-side bot environments.
+```json
+{
+  "url": "https://example.com/media",
+  "type": "video"
+}
+```
 
+Supported media types:
 
-## TikTok quality verification (v1.4.4)
+- `video`
+- `audio`
 
-TikTok downloads now retain the metadata for each official `bitrateInfo` variant, try the highest eligible variants first, and verify the downloaded file with `ffprobe` before selecting the result. Logs include `[tiktok-quality]` candidate and selected dimensions/FPS. The 2160p profile is capped at 60 FPS; 1080p is allowed up to 120 FPS. Generic TikTok media URLs are fallback candidates only.
+Audio responses use MP3. Video processing attempts to preserve the best available source quality and compatible container where possible.
+
+Optional parameters may include:
+
+- `quality`: Requested video quality.
+- `maxmb`: Maximum target size in MB, where supported.
+
+Actual output depends on the source and available formats.
+
+---
+
+## Authentication
+
+Protected endpoints use API-key authentication.
+
+Include your key in the request header:
+
+```http
+x-api-key: YOUR_API_KEY
+```
+
+The health endpoint is publicly accessible.
+
+### Security Recommendations
+
+- Use separate API keys for different clients.
+- Never expose server API keys in frontend or mobile application code.
+- Rotate keys if they are accidentally exposed.
+- Store credentials in environment variables or a secrets manager.
+
+---
+
+## Configuration
+
+Configure your environment variables through your hosting provider.
+
+### Core Variables
+
+| Variable | Description |
+|---|---|
+| `FLUX_API_KEY` | Main Flux API authentication key |
+| `WHATSAPP_API_KEY` | Authentication key for the WhatsApp integration |
+| `BINOX_API_KEY` | Optional separate client key, if that integration is enabled |
+
+### Optional Provider Variables
+
+| Variable | Description |
+|---|---|
+| `YT_COOKIES_B64` | Authorized YouTube session cookies |
+| `IG_COOKIES_B64` | Authorized Instagram session cookies |
+| `SAUCENAO_KEY` | SauceNAO provider key |
+| `SERPAPI_KEY` | SerpAPI provider key |
+| `TMDB_KEY` | TMDB provider key |
+| `TRACEMOE_KEY` | Trace.moe provider key |
+
+### Optional Limits
+
+| Variable | Documented Default |
+|---|---:|
+| `MAX_DOWNLOAD_MB` | `1024` |
+| `DOWNLOAD_TIMEOUT_SEC` | `240` |
+| `MAX_CONCURRENT_DOWNLOADS` | `2` |
+| `MAX_CONCURRENT_SEARCHES` | `3` |
+| `MAX_SEARCH_UPLOAD_MB` | `40` |
+
+Other configuration options documented by the implementation include:
+
+```env
+ADULT_CLIENTS=flux
+LENS_CLIENTS=flux,whatsapp
+IG_PROBE_URL=
+```
+
+Only configure variables supported by your deployed version.
+
+### Generate an API Key
+
+You can generate a random key with:
+
+```bash
+openssl rand -hex 32
+```
+
+Never commit API keys, session cookies, passwords, or other credentials to the repository.
+
+---
+
+## Deployment with Railway
+
+Flux Media API can be deployed using [Railway](https://railway.com/).
+
+### Deployment Steps
+
+1. Fork this repository or create your own deployment repository.
+2. Create a new Railway project.
+3. Deploy the repository from GitHub.
+4. Review the detected build configuration and Dockerfile.
+5. Add the required environment variables in Railway.
+6. Generate a public domain for your service.
+7. Test the health endpoint.
+8. Configure your bot or application to use the deployed API URL.
+
+### Verify Your Deployment
+
+Open:
+
+```text
+https://YOUR-DOMAIN/api/v1/health
+```
+
+A successful response indicates that the health endpoint is reachable.
+
+### Storage Notes
+
+Temporary files may be stored in `/tmp` during processing. Railway deployments should not assume temporary files will persist between restarts or deployments.
+
+---
+
+## Integrations
+
+Flux Media API is designed to work as a backend service for multiple applications.
+
+### Flux Bot
+
+Example configuration:
+
+```env
+FLUX_MEDIA_API_URL=https://YOUR-DOMAIN
+FLUX_MEDIA_API_KEY=YOUR_FLUX_API_KEY
+```
+
+Keep these values on the bot's server, not in public client code.
+
+### TAY WhatsApp Bot
+
+Example configuration:
+
+```env
+YT_API_URL=https://YOUR-DOMAIN
+YT_API_KEY=YOUR_WHATSAPP_API_KEY
+```
+
+The existing integration uses the backward-compatible YouTube download route.
+
+Other platform integrations require corresponding client-side implementation.
+
+### Third-Party Integrations
+
+Other applications can connect using the API base URL and a dedicated API key.
+
+For production environments, use separate credentials for each application.
+
+---
+
+## Search and Identification
+
+The API includes search and identification workflows that can use external providers.
+
+### Search Categories
+
+Documented search categories include:
+
+- Anime
+- Manga
+- Manhwa
+- Manhua
+- Series
+- Movies
+
+Search behavior and available results depend on the configured providers.
+
+### Identification
+
+The identification workflow accepts visual media such as:
+
+- Images
+- Stickers
+- GIFs
+- Videos
+
+The documented request options include:
+
+- `type`: `anime` or `manga`
+- `origin`: Optional origin/category information.
+- `only`: Optional comma-separated provider selection.
+
+Possible provider selections include:
+
+```text
+SauceNAO,IQDB
+```
+
+Responses may include fields such as `match`, `guess`, `possible`, `engines`, `lensUsed`, and `errors`, depending on the workflow and providers available.
+
+### Provider Availability
+
+External integrations may require their own API keys and are subject to provider availability, rate limits, and service restrictions.
+
+---
+
+## Media Quality and Processing
+
+Media extraction and processing are best-effort operations.
+
+- The API attempts to select the best available source streams.
+- Audio and video streams may require container remuxing.
+- Stream copying is preferred where compatible, avoiding unnecessary re-encoding.
+- Explicit size limits may require selecting a lower-quality source.
+- The API cannot recover original camera quality if the source platform does not provide it.
+
+### TikTok Quality Selection
+
+The documented TikTok workflow evaluates available bitrate metadata and uses `ffprobe` to verify eligible variants.
+
+The implementation documents selection limits of up to:
+
+- 2160p at 60 FPS.
+- 1080p at 120 FPS.
+
+These are selection limits, not guarantees. Actual output depends on the formats made available by the source platform.
+
+---
+
+## Security
+
+When operating a public deployment:
+
+- Store all credentials in environment variables.
+- Use dedicated API keys for individual clients.
+- Rotate compromised credentials immediately.
+- Never commit cookies, tokens, passwords, or `.env` files.
+- Restrict access to hosting dashboards and logs.
+- Configure reasonable download-size and concurrency limits.
+- Use only authorized accounts and sessions.
+- Avoid exposing sensitive information through error messages or public endpoints.
+
+Do not use this software to access private content, bypass access controls, evade paywalls, or infringe third-party rights.
+
+---
+
+## Limitations
+
+Flux Media API depends on external platforms and services.
+
+Availability may be affected by:
+
+- Third-party platform changes.
+- Rate limits and access restrictions.
+- Expired or invalid sessions.
+- Regional availability.
+- Network conditions and provider outages.
+- Changes to external APIs.
+
+Publishing the source code does not make the hosted API, its credentials, or third-party services automatically public or free.
+
+Operators are responsible for their own deployments, credentials, usage, and compliance with applicable policies and laws.
+
+---
+
+## Contributing
+
+Contributions are welcome!
+
+You can contribute through:
+
+- Bug reports.
+- Feature requests.
+- Documentation improvements.
+- Code improvements.
+- Pull requests.
+
+### Contribution Guidelines
+
+1. Check existing issues before opening a new one.
+2. Explain the problem or proposed improvement clearly.
+3. Keep changes focused and documented.
+4. Add or update tests when appropriate.
+5. Never include private credentials or session cookies in commits.
+
+Contributions are subject to the Apache License 2.0 and any applicable contribution terms.
+
+---
+
+## License
+
+Copyright 2026 TGS Studio.
+
+Flux Media API is licensed under the **Apache License, Version 2.0**.
+
+See the [LICENSE](LICENSE) file for the complete license text.
+
+The license applies to the source code. It does not grant general permission to use TGS Studio trademarks, branding, or product names.
+
+---
+
+**Maintained by TGS Studio.**
