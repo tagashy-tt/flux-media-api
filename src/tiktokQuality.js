@@ -16,7 +16,9 @@ function eligible(c) {
   const s = Math.min(Number(c.width) || 0, Number(c.height) || 0);
   const fps = Number(c.fps) || 0;
   if (s > 2200) return false;
-  return fps <= (tier(c.width, c.height) >= 1440 ? 60.5 : 120.5);
+  // 1080p y 2K hasta 120 fps; 4K hasta 60 (FPS_4K=120 lo sube: H.264 4K120 exige nivel 6.0 y casi ningún celular lo decodifica).
+  const max4k = Math.min(120, Math.max(30, Number(process.env.FPS_4K) || 60));
+  return fps <= (tier(c.width, c.height) >= 2160 ? max4k + 0.5 : 120.5);
 }
 
 const isWatermarked = (c) => /download_?addr|wmplay/i.test(c.source || '');
